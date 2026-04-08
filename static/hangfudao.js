@@ -16,7 +16,7 @@ let homeworkMode = false;       // 是否处于作业模式
 let currentHomeworkId = '';      // 当前作业ID，如 'homework0'
 let currentHomeworkProblemIdx = 0; // 当前题目索引
 let homeworkHasPregenModules = false; // 当前作业题是否有预生成的教学资产
-let currentCategory = 'homework0'; // 当前选择页分类
+let currentCategory = 'knowledge'; // 当前选择页分类（已隐藏作业，仅保留知识点）
 
 // 作业数据从 homework_data.js 中加载（HOMEWORK_DATA 全局变量）
 
@@ -103,6 +103,19 @@ function verifyCgToken() {
 document.addEventListener('DOMContentLoaded', function() {
     // ---- 希冀平台 cgtoken 鉴权 ----
     verifyCgToken();
+
+    const backHomeBtn = document.getElementById('back-home-btn');
+    if (backHomeBtn) {
+        const urlParams = new URLSearchParams(window.location.search);
+        const cgtoken = urlParams.get('cgtoken');
+        const labtoken = urlParams.get('labtoken');
+        let href = 'http://10.132.24.186:5003/';
+        const params = [];
+        if (cgtoken) params.push('cgtoken=' + cgtoken);
+        if (labtoken) params.push('labtoken=' + labtoken);
+        if (params.length) href += '?' + params.join('&');
+        backHomeBtn.href = href;
+    }
 
     initKnowledgeGrid();
     initMermaid();
@@ -247,6 +260,8 @@ function initKnowledgeGrid() {
             const btn = renderItem(point, 512);
             btn.className = 'knowledge-grid-button';
             btn.onclick = () => selectKnowledge(point, btn);
+            const startBtn = btn.querySelector('div[style*="background-color: #85C5FF"]');
+            if (startBtn) startBtn.style.display = 'flex';
             grid.appendChild(btn);
         });
     } else if (currentCategory.startsWith('homework')) {

@@ -50,6 +50,7 @@
             align-items: center;
             color: #333333;
             background-color: #FFFFFF;
+            position: relative;
         }
 
         .selection-page.hidden {
@@ -62,6 +63,27 @@
             align-items: center;
             gap: 24px;
             margin-bottom: 30px;
+        }
+
+        .back-home-btn {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            height: 36px;
+            padding: 0px 18px;
+            background-color: #85C5FF;
+            border: none;
+            border-radius: 26px;
+            color: #FFFFFF;
+            font-size: 15px;
+            cursor: pointer;
+            text-decoration: none;
+            flex-shrink: 0;
+            transition: opacity 0.2s;
+        }
+
+        .back-home-btn:hover {
+            opacity: 0.85;
         }
 
         .selection-header .header-logo {
@@ -2026,47 +2048,59 @@
     <!-- 知识点/作业选择页面 -->
     <div id="selection-page" class="selection-page">
         <div class="selection-header">
+            <a class="back-home-btn" id="back-home-btn" href="http://10.132.24.186:5003/">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
+                返回主页
+            </a>
             <img class="header-logo" src="/static/images/rocket.png" alt="">
             <div class="selection-header-content">
                 <h1>航辅导</h1>
-                <h2>智能编程辅导系统·选择一个知识点或作业开始学习</h2>
+                <h2>智能编程辅导系统·选择一个知识点开始学习</h2>
             </div>
         </div>
 
-        <div style="display:flex; flex-direction: column; flex: 1; overflow: hidden; width: 100%; max-width: 1300px;">
-            <!-- 左侧分类导航 -->
-            <div
-                style="height: 70px;display: flex; flex-direction: row; align-items: center; gap: 26px; padding: 0px 20px;overflow: hidden;overflow-x: auto;scrollbar-width: thin;">
-                <svg style="flex-shrink: 0;" width="32" height="32" viewBox="0 0 32 32" fill="none"
-                    xmlns="http://www.w3.org/2000/svg">
-                    <path
-                        d="M11.4239 2.2716H5.32242C3.64458 2.2716 2.27161 3.64441 2.27161 5.32241V11.4239C2.27161 13.1018 3.64442 14.4747 5.32242 14.4747H11.4239C13.1018 14.4747 14.4747 13.1019 14.4747 11.4239V5.32241C14.4747 3.64457 13.1019 2.2716 11.4239 2.2716ZM11.4239 17.5254H5.32242C3.64458 17.5254 2.27161 18.8982 2.27161 20.5762V26.6777C2.27161 28.3555 3.64442 29.7285 5.32242 29.7285H11.4239C13.1018 29.7285 14.4747 28.3557 14.4747 26.6777V20.5762C14.4747 18.8983 13.1019 17.5254 11.4239 17.5254ZM26.6776 17.5254H20.5761C18.8983 17.5254 17.5253 18.8982 17.5253 20.5762V26.6777C17.5253 28.3555 18.8981 29.7285 20.5761 29.7285H26.6776C28.3555 29.7285 29.7285 28.3557 29.7285 26.6777V20.5762C29.7285 18.8983 28.3556 17.5254 26.6776 17.5254ZM30.3385 6.08503L25.915 1.66147C24.6948 0.441253 22.7116 0.441253 21.4914 1.66147L17.0679 6.08503C15.8476 7.30525 15.8476 9.28838 17.0679 10.5086L21.4914 14.9322C22.7116 16.1524 24.6948 16.1524 25.915 14.9322L30.3385 10.5086C31.5588 9.44078 31.5588 7.45778 30.3385 6.08503ZM29.1182 9.44088L24.6947 13.8644C24.0845 14.4747 23.0168 14.4747 22.4066 13.8644L17.983 9.44088C17.3728 8.83066 17.3728 7.76303 17.983 7.15278L22.4066 2.72922C23.0168 2.119 24.0844 2.119 24.6947 2.72922L29.1182 7.15278C29.7285 7.91547 29.7285 8.83063 29.1182 9.44088Z"
-                        fill="#333333" />
-                </svg>
+        <div style="display:flex; flex-direction: column; flex: 1; overflow: hidden; width: 100%; max-width: 1300px; padding-bottom: 65px;">
+            <!-- 左侧分类导航（已隐藏，仅保留知识点） -->
+            <div id="category-nav" style="display:none;">
+                <div
+                    style="height: 70px;display: flex; flex-direction: row; align-items: center; gap: 26px; padding: 0px 20px;overflow: hidden;overflow-x: auto;scrollbar-width: thin;">
+                    <svg style="flex-shrink: 0;" width="32" height="32" viewBox="0 0 32 32" fill="none"
+                        xmlns="http://www.w3.org/2000/svg">
+                        <path
+                            d="M11.4239 2.2716H5.32242C3.64458 2.2716 2.27161 3.64441 2.27161 5.32241V11.4239C2.27161 13.1018 3.64442 14.4747 5.32242 14.4747H11.4239C13.1018 14.4747 14.4747 13.1019 14.4747 11.4239V5.32241C14.4747 3.64457 13.1019 2.2716 11.4239 2.2716ZM11.4239 17.5254H5.32242C3.64458 17.5254 2.27161 18.8982 2.27161 20.5762V26.6777C2.27161 28.3555 3.64442 29.7285 5.32242 29.7285H11.4239C13.1018 29.7285 14.4747 28.3557 14.4747 26.6777V20.5762C14.4747 18.8983 13.1019 17.5254 11.4239 17.5254ZM26.6776 17.5254H20.5761C18.8983 17.5254 17.5253 18.8982 17.5253 20.5762V26.6777C17.5253 28.3555 18.8981 29.7285 20.5761 29.7285H26.6776C28.3555 29.7285 29.7285 28.3557 29.7285 26.6777V20.5762C29.7285 18.8983 28.3556 17.5254 26.6776 17.5254ZM30.3385 6.08503L25.915 1.66147C24.6948 0.441253 22.7116 0.441253 21.4914 1.66147L17.0679 6.08503C15.8476 7.30525 15.8476 9.28838 17.0679 10.5086L21.4914 14.9322C22.7116 16.1524 24.6948 16.1524 25.915 14.9322L30.3385 10.5086C31.5588 9.44078 31.5588 7.45778 30.3385 6.08503ZM29.1182 9.44088L24.6947 13.8644C24.0845 14.4747 23.0168 14.4747 22.4066 13.8644L17.983 9.44088C17.3728 8.83066 17.3728 7.76303 17.983 7.15278L22.4066 2.72922C23.0168 2.119 24.0844 2.119 24.6947 2.72922L29.1182 7.15278C29.7285 7.91547 29.7285 8.83063 29.1182 9.44088Z"
+                            fill="#333333" />
+                    </svg>
 
-                <button class="knowledge-btn selected" id="cat-btn-homework0" onclick="switchCategory('homework0')"
-                    title="25级程序设计基础练习（不算入成绩）">
-                    <span>
-                        25级程序设计基础练习（不算入成绩）
-                    </span>
-                </button>
-                <button class="knowledge-btn" id="cat-btn-homework1" onclick="switchCategory('homework1')"
-                    title="25级第一次作业">
-                    <span>
-                        25级第一次作业
-                    </span>
-                </button>
-                <button class="knowledge-btn" id="cat-btn-homework2" onclick="switchCategory('homework2')"
-                    title="25级第二次作业">
-                    <span>
-                        25级第二次作业
-                    </span>
-                </button>
-                <button class="knowledge-btn" id="cat-btn-knowledge" onclick="switchCategory('knowledge')" title="知识点">
-                    <span>
-                        知识点
-                    </span>
-                </button>
+                    <button class="knowledge-btn selected" id="cat-btn-homework0" onclick="switchCategory('homework0')"
+                        title="25级程序设计基础练习（不算入成绩）">
+                        <span>
+                            25级程序设计基础练习（不算入成绩）
+                        </span>
+                    </button>
+                    <button class="knowledge-btn" id="cat-btn-homework1" onclick="switchCategory('homework1')"
+                        title="25级第一次作业">
+                        <span>
+                            25级第一次作业
+                        </span>
+                    </button>
+                    <button class="knowledge-btn" id="cat-btn-homework2" onclick="switchCategory('homework2')"
+                        title="25级第二次作业">
+                        <span>
+                            25级第二次作业
+                        </span>
+                    </button>
+                    <button class="knowledge-btn" id="cat-btn-homework3" onclick="switchCategory('homework3')"
+                        title="25级第三次作业">
+                        <span>
+                            25级第三次作业
+                        </span>
+                    </button>
+                    <button class="knowledge-btn" id="cat-btn-knowledge" onclick="switchCategory('knowledge')" title="知识点">
+                        <span>
+                            知识点
+                        </span>
+                    </button>
+                </div>
             </div>
             <!-- 右侧内容区 -->
             <div style="flex:1; overflow: hidden; overflow-y: auto;scrollbar-width: thin; margin-top: 10px; padding-top: 10px;">
@@ -2074,9 +2108,8 @@
                     <!-- JavaScript动态生成 -->
                 </div>
             </div>
-            <div
-                style=" height: 70px;;display: flex; flex-direction: column; justify-content:space-between; align-items: center; padding-top: 20px;">
-                <div style="height: 1px; width: 100%; background-color: #D9D9D9;"></div>
+            <div style="position: absolute; bottom: 15px; left: 0; right: 0; height: 50px; display: flex; flex-direction: column; justify-content:space-between; align-items: center; padding-top: 10px; background: #FFFFFF;">
+                <div style="height: 1px; width: 80%; max-width: 1300px; background-color: #D9D9D9;"></div>
                 <div style="display: flex; flex-direction: row; align-items: center; gap: 20px;">
                     <img src="/static/images/buaa_logo.png" alt="" style="width: 30px; height: 30px;">
                     <span style="font-size: 16px; color: #55555555;">版权所有@北京航空航天大学</span>

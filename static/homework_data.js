@@ -1049,11 +1049,31 @@ void maout()
 
 该题要求得到替换后的文件内容，共有5个测试点。上传C语言文件名为replace.c。`,
                 testCases: [
-                    { input: 'a-uB-F', expected_output: 'abcdefghijklmnopqrstuBCDEF' },
-                    { input: 'dcu0-8', expected_output: 'dcu012345678' },
-                    { input: 'B-e', expected_output: 'B-e' },
-                    { input: 'toooold08A-a', expected_output: 'toooold08A-a' },
-                    { input: 'a-c-g0-A', expected_output: 'abcdefg0-A' }
+                    {
+                        input: 'double\nfloat',
+                        files: {'filein.txt': 'main()\n{\n    double a,b;\n}'},
+                        expected_files: { 'fileout.txt': 'main()\n{\n    float a,b;\n}' }
+                    },
+                    {
+                        input: 'double\nfloat',
+                        files: {'filein.txt': 'main()\n{\n    dOUble a,b;\n    douBLE c[100];\n    printf("Double");\n}'},
+                        expected_files: { 'fileout.txt': 'main()\n{\n    float a,b;\n    float c[100];\n    printf("float");\n}' }
+                    },
+                    {
+                        input: 'in\nout',
+                        files: {'filein.txt': 'FILE * iN;\n    if((iN=fopen("in.txt","r"))==NULL)\n    {\n        printf("Can\'t open IN.txt!");\n        return;\n    }\n    fclose(In);'},
+                        expected_files: { 'fileout.txt': 'FILE * out;\n    if((out=fopen("out.txt","r"))==NULL)\n    {\n        prouttf("Can\'t open out.txt!");\n        return;\n    }\n    fclose(out);' }
+                    },
+                    {
+                        input: 'if\nelse',
+                        files: {'filein.txt': 'if((in=fopen("in.txt","r"))==NULL)\n    {\n        printf("Can\'t open in.txt!");\n        return;\n    }\n    fclose(in);\nendif'},
+                        expected_files: { 'fileout.txt': 'else((in=fopen("in.txt","r"))==NULL)\n    {\n        printf("Can\'t open in.txt!");\n        return;\n    }\n    fclose(in);\nendelse' }
+                    },
+                    {
+                        input: 'ifelse\nbbbbbb',
+                        files: {'filein.txt': 'if((in=fopen("in.txt","r"))==NULL)\n    {\n        printf("Can\'t open in.txt!");\n        return;\n    }\n    fclose(in);\nendif'},
+                        expected_files: { 'fileout.txt': 'if((in=fopen("in.txt","r"))==NULL)\n    {\n        printf("Can\'t open in.txt!");\n        return;\n    }\n    fclose(in);\nendif' }
+                    }
                 ]
             },
             {
@@ -1364,5 +1384,410 @@ The_C_programming_language Kernighan Prentice_Hall 1988
                 ]
             },
         ]
-    }    
+    },
+    'homework3':{
+        name: '25级第三次作业',
+        problems: [
+            {
+                title: '1.连续线段',
+                description: `## 编程题目
+                
+**问题描述**
+
+平面上两个点（一个点由(x,y)坐标组成）可构成一个线段，两个线段如果有一个端点相同，则可构成一个连续线段。假设构成线段的两个端点为v1(x1,y1)和v2(x2,y2)，在此满足x1<x2，其中v1称为线段的起点，v2为线段的终点。同样，对于连续线段来说，在此满足xi<xi+1（i=1...n-1，n为连续线段中的端点数，xi为相应端点的X轴坐标）。输入一组线段（用两个端点的x、y坐标表示线段，<font color=red>线段个数大于等于2，小于等于100）</font>，编程计算出连续线段中包含最多线段数的线段，输出相应的线段数和起点位置（注意，不是最长的连续线段，是包含最多线段的连续线段）。例如：
+
+<img src="/static/images/3_1.png" style="zoom:50%;" />
+
+上图中有10个线段，其中5、10、4号线段连成了一条连续线段，线段数3条，起点位置为5号线段的左端点；6、8、2、3、9号线段连成了另一条连续线段，该连续线段包含的线段数最多，为5条，起点位置是6号线段的左端点。
+
+<font color=red>注意：</font>
+
+1）不考虑线段中间相交的情况；
+
+2）不会有三条或三条以上的线段共一个端点；
+
+3）只会出现一条包含最多线段的连续线段；
+
+**输入形式**
+
+先从控制台输入线段数，然后从下一行开始分行输入各线段两个端点的x、y坐标，其中<font color=red>第一个端点的X轴坐标小于第二个端点的X轴坐标，即x1<x2</font>，x、y坐标都用整数表示，不会超过int的表示范围。各整数坐标值间以一个空格分隔。
+
+**输出形式**
+
+先在控制台输出包含最多线段数的连续线段的线段数，然后输出连续线段的起点的x、y坐标，输出数据**<font color=red>都以一个空格分隔</font>**。
+
+**样例输入**
+\`\`\`
+10
+80 75 125 75
+60 40 80 55
+80 55 90 20
+140 120 195 205
+10 111 70 165
+22 35 43 43
+22 175 80 205
+43 43 60 40
+90 20 125 60
+70 165 140 120
+\`\`\`
+
+**样例输出**
+
+\`\`\`
+5 22 35
+\`\`\`
+
+**样例说明**
+
+输入了十个线段，第一个线段两个端点分别为(80,75）和(125,75），其它线段类似，如上图所示，这些线段所构成的连续线段中包含最多线段数的连续线段的线段数为5，起点为(22,35），所以输出：5 22 35。
+
+**评分标准**
+
+通过所有测试点将得满分。提交程序名为line.c。
+
+`,
+                testCases: [
+                    {input: '2\n12 12 13 13\n13 13 50 76\n', expected_output: '2 12 12'},
+                    {input: '5\n75 78 80 67\n7 8 9 10\n7 78 27 50\n1 2 7 8\n27 50 75 78\n', expected_output: '3 7 78'},
+                    {input: '15\n600 600 721 2\n80 75 125 75\n1 1 2 2\n400 400 600 600\n60 40 80 55\n80 55 90 20\n300 300 400 400\n140 120 195 205\n10 111 70 165\n22 35 43 43\n195 205 300 300\n22 175 80 205\n43 43 60 40\n90 20 125 60\n70 165 140 120\n', expected_output: '7 10 111'},
+                    {input: '16\n2 2 10 111\n600 600 721 2\n80 75 125 75\n1 1 2 2\n400 400 600 600\n60 40 80 55\n80 55 90 20\n300 300 400 400\n140 120 195 205\n10 111 70 165\n22 35 43 43\n195 205 300 300\n22 175 80 205\n43 43 60 40\n90 20 125 60\n70 165 140 120\n', expected_output: '9 1 1'},
+                    {input: '30\n34 24 35 25\n33 23 34 24\n32 22 33 23\n31 21 32 22\n30 20 31 21\n29 19 30 20\n28 18 29 19\n27 17 28 18\n26 17 27 17\n25 16 26 17\n24 15 25 16\n23 14 24 15\n22 14 23 14\n21 13 22 14\n20 12 21 13\n19 11 20 12\n18 10 19 11\n17 10 18 10\n16 10 17 10\n15 10 16 10\n14 10 15 10\n13 10 14 10\n12 10 13 10\n11 10 12 10\n10 10 11 10\n9 10 10 10\n7 8 9 10\n5 6 7 8\n3 4 5 6\n1 2 3 4\n', expected_output: '30 1 2'}
+                ]
+            },
+            {
+                title: '2.多项式相乘',
+                description: `## 编程题目
+                
+**问题描述**（<font color=red>建议用链表实现</font>）
+
+编写一个程序实现两个一元多项式相乘。
+
+**输入形式**
+
+首先输入第一个多项式中系数不为0的项的系数和指数，以一个空格分隔。且该多项式中各项的指数均为0或正整数，系数和最高幂次不会超过int类型的表示范围。对于多项式 $a_nx_n + a_{n-1}x^{n-1}+...+a_1x^1+a_0x^0$ 的输入方法如下：
+$a_n  n  a_n-1  n-1 ......  a_1  1  a_0  0$
+即相邻两个整数分别表示表达式中一项的系数和指数。在输入中只出现系数不为0的项。最后一项的指数后没有空格，只有一个回车换行符。
+按照上述方式再输入第二个多项式。
+
+**输出形式**
+
+将运算结果输出到屏幕。将系数不为0的项按指数从高到低的顺序输出，每次输出其系数和指数，均以一个空格分隔，最后一项的指数后也可以有一个空格。
+
+**样例输入**
+
+\`\`\`
+10 80000 2 6000 7 300 5 10 18 0
+3 6000 5 20 8 10 6 0
+\`\`\`
+
+**样例输出**
+
+\`\`\`
+30 86000 50 80020 80 80010 60 80000 6 12000 21 6300 10 6020 31 6010 66 6000 35 320 56 310 42 300 25 30 130 20 174 10 108 0
+\`\`\`
+
+**样例说明**
+
+输入的两行分别代表如下表达式：
+
+$10x^{80000} + 2x^{6000} + 7x^{300} + 5x^{10} + 18$
+
+$3x^{6000} + 5x^{20} + 8x^{10} + 6$
+
+相乘结果为：
+
+$30x^{86000} + 50x^{80020} + 80x^{80010} + 60x^{80000} + 6x^{12000} + 21x^{6300} + 10x^{6020} + 31x^{6010} + 66x^{6000} + 35x^{320} + 56x^{310} + 42x^{300} + 25x^{30} + 130x^{20} + 174x^{10} + 108$
+
+提示：利用<font color=red>链表</font>存储多项式的系数和指数。
+
+**评分标准**
+
+该题要求输出相乘后多项式中系数不为0的系数和指数，共有5个测试点。上传C语言文件名为multi.c。`,
+                testCases: [
+                    {input: '8 1000000000\n15 1000000000\n', expected_output: '120 2000000000'},
+                    {input: '20 500000 10 0\n5 50 20 0\n', expected_output: '100 500050 400 500000 50 50 200 0'},
+                    {input: '10 8 2 6 7 3 5 1 18 0\n30 7 15 2 3 1\n', expected_output: '300 15 60 13 360 10 30 9 180 8 546 7 105 5 21 4 75 3 285 2 54 1'},
+                    {input: '10 38 2 26 7 13 5 11 18 9 5 5\n30 47 15 32 3 21 26 15 6 0\n', expected_output: '300 85 60 73 150 70 210 60 30 59 180 58 540 56 260 53 150 52 6 47 105 45 75 43 322 41 60 38 75 37 21 34 15 32 54 30 182 28 157 26 468 24 130 20 42 13 30 11 108 9 30 5'},
+                    {input: '4 8 2 6 7 3 5 1 8 0\n3 7 4 2 8 1\n', expected_output: '12 15 6 13 37 10 32 9 23 8 40 7 28 5 56 4 20 3 72 2 64 1'}
+                ]
+            },
+            {
+                title: '3.空闲空间申请模拟（最佳适应）',
+                description: `## 编程题目
+                
+**问题描述**
+
+在操作系统中，空闲存储空间通常以空闲块链表方式组织，每个块包含块起始位置、块长度及一个指向下一块的指针。空闲块按照<font color=red>存储位置升序组织</font>，最后一块指向第一块（构成<font color=red>循环链表</font>）。当有空间申请请求时，按照如下原则在空闲块循环链表中寻找并分配空闲块：
+
+1）从当前位置开始遍历空闲块链表（<font color=red>初始是从地址最小的第一个空闲块开始</font>），寻找满足条件的最小块（<font color=red>即</font>：大于等于请求空间的最小空闲块，如果有多个大小相同的最小空闲块，则选择遍历<font color=red>遇到的第一个空闲块</font>）（最佳适应原则）；
+
+2）如果选择的空闲块恰好与请求的大小相符合，则将它从链表中移除并返回给用户；这时<font color=red>当前位置变为</font>移除的空闲块指向的<font color=red>下一空闲块</font>；
+
+3）如果选择的空闲块大于所申请的空间大小，则将大小合适的空闲块返回给用户，剩下的部分留在空闲块链表中；这时<font color=red>当前位置仍然为</font>该空闲块；
+
+4）如果找不到足够大的空闲块，则申请失败；这时<font color=red>当前位置不变</font>。
+
+例如：下图示例给出了空闲块链表的初始状态，每个结点表示一个空闲块，结点中上面的数字指空闲块的起始位置，下面的数字指空闲块的长度，<font color=red>位置和长度都用正整数表示，大小不超过int表示范围</font>。当前位置为最小地址为1024的空闲块。
+
+<img src="/static/images/3_2.png" style="zoom:50%;" />
+
+若有4个申请空间请求，申请的空间大小依次为：1024、2560、10240和512。则从当前位置开始遍历上图的链表，按照上述原则寻找到满足条件的最小块为地址是16384的空闲块，其长度正好为1024，所以将其从链表中删除，这时链表状态如下图所示，当前位置变成地址为32768的空闲块。
+
+<img src="/static/images/3_3.png" style="zoom:50%;" />
+
+从当前位置开始为第二个空间请求（大小为2560）遍历链表，按照上述原则寻找到满足条件的最小块为地址是80896的空闲块，其长度为3072，大于请求的空间大小，于是申请空间后该空闲块剩余的长度为512，当前位置为地址是80896的空闲块，链表状态如下图所示：
+
+<img src="/static/images/3_4.png" style="zoom:50%;" />
+
+从当前位置开始为第三个空间请求（大小为10240）遍历链表，遍历一圈后发现找不到足够大的空闲块，则忽略该请求，当前位置不变。下面继续为第四个空间请求（大小为512）遍历链表，按照上述原则寻找到满足条件的最小块为当前位置的空闲块，其长度等于请求的空间大小，于是将该空闲块删除后，链表状态变为下图所示：
+
+<img src="/static/images/3_5.png" style="zoom:50%;" />
+
+编写程序，模拟上述空闲空间申请。
+
+**输入形式**
+
+先从控制台读入一正整数，表示当前空闲块的个数（大于0且小于等于100）。
+
+然后<font color=red>按照起始位置由小到大的</font>顺序分行输入每个空闲块的起始位置和长度，<font color=red>位置和长度都用正整数表示，大小不超过int表示范围，两整数间以一个空格分隔。</font>
+
+最后在新的一行上依次输入申请空间的大小，以-1表示结束，各整数间以一个空格分隔，申请请求的个数不超过100个。
+
+**输出形式**
+
+按照上述原则模拟完空闲空间申请后，输出当前空闲空间链表状态，即<font color=red>从当前位置开始</font>，遍历链表，<font color=red>分行输出</font>剩余空闲块的起始位置和长度，位置和长度间以一个空格分隔。若申请完后，链表中没有空闲块，则什么都不输出。
+
+**样例输入**
+\`\`\`
+12
+1024 2048
+8192 512
+16384 1024
+32768 8192
+65536 8192
+77824 1024
+80896 3072
+86016 1024
+91136 5120
+99328 512
+104448 1024
+112640 3072
+1024 2560 10240 512 1024 6400 512 -1
+\`\`\`
+
+**样例输出**
+\`\`\`
+104448 1024
+112640 3072
+1024 2048
+8192 512
+32768 1792
+65536 8192
+77824 1024
+91136 5120
+\`\`\`
+
+**样例说明**
+
+样例输入了12个空闲块的信息，形成了如上述第一个图所示的空闲块链表；然后读取了7个空间申请请求，为前4个申请请求分配空间后，空闲块链表状态为上述最后一张图所示。满足第五个请求后，将删除地址为86016的空闲块；满足第六个请求后，地址为32768的空闲块剩余长度为1792；满足第七个请求后，将删除地址为99328的空闲块，这时链表中剩余8个空闲块，当前位置为地址是104448的空闲块，从该空闲块开始依次遍历输出所有剩余空闲块的起始位置和长度。
+
+**评分标准**
+
+该题要求编程模拟实现空闲空间的申请，提交程序名为memory.c。`,
+                testCases: [
+                    {input: '3\n2048 2048\n10240 2048\n20480 2048\n2048 2048 -1\n', expected_output: '20480 2048'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 1024\n112684 408\n8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 -1\n', expected_output: '112684 8\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 1024'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 1024\n112684 3072\n256 256 256 256 256 -1\n', expected_output: '104896 768\n112684 3072\n2048 2048\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 1024\n112684 3072\n1024 2560 10240 512 1024 6400 512 -1\n', expected_output: '104896 1024\n112684 3072\n2048 2048\n8208 512\n32928 1792\n65584 8192\n77848 1024\n91372 5120'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 8192\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 1024\n112684 3072\n1024 2560 10240 512 1024 6400 512 256 256 1024 -1\n', expected_output: '91372 5120\n104896 1024\n112684 3072\n2048 2048\n32928 1792\n65584 8192'},
+                    {input: '1\n2048 2048\n512 -1\n', expected_output: '2048 1536'},
+                    {input: '1\n3072 2048\n2048 -1\n', expected_output: ''},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 3072\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 2048\n112684 8192\n256 3080 520 1032 2052 3080 -1\n', expected_output: '112684 5112\n2048 2048\n8208 256\n16384 504\n32928 8192\n65584 1020\n77848 1024\n80896 3072\n86016 1024\n91372 1008\n99328 512\n104896 2048'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 3072\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 2048\n112684 8192\n400 8000 800 200 800 10000 800 800 800 800 800 800 -1\n', expected_output: '65584 2272\n77848 24\n80896 3072\n86016 224\n91372 5120\n99328 512\n104896 448\n112684 8192\n2048 448\n8208 112\n16384 224\n32928 192'},
+                    {input: '12\n2048 2048\n8208 512\n16384 1024\n32928 8192\n65584 3072\n77848 1024\n80896 3072\n86016 1024\n91372 5120\n99328 512\n104896 2048\n112684 8192\n8192 512 2048 512 5120 3072 1024 1024 8192 3072 2048 -1\n', expected_output: '16384 1024'}
+                ]
+            },
+            {
+                title: '4.文件加密（环）',
+                description: `## 编程题目
+                
+**问题描述**（<font color=red>建议用链表实现</font>）
+
+有一种文本文件加密方法，其方法如下：
+
+1、密钥由所有<font color=red>ASCII码可见字符（ASCII码编码值32-126为可见字符）</font>组成，密钥<font color=red>长度不超过32个字符</font>；
+
+2、先将密钥中的重复字符去掉，即：<font color=red>只保留最先出现的字符</font>，其后出现的相同字符都去掉；
+
+3、将<font color=red>不含重复字符的密钥</font>和<font color=red>其它不在密钥中的可见字符（按字符升序）</font>连成一个由可见字符组成的环，密钥在前，<font color=red>密钥的头字符为环的起始位置</font>；
+
+4、设原密钥的第一个字符（即环的起始位置）作为环的开始位置标识，先从环中删除第一个字符（位置标识则移至下一个字符），再沿着环从下一个字符开始顺时针以<font color=red>第一个字符的ASCII码值</font>移动该位置标识至某个字符，则<font color=red>该字符成为第一个字符的密文字符</font>；然后从环中删除该字符，再<font color=red>从下一个字符开始顺时针</font>以该字符的ASCII码值移动位置标识至某个字符，找到该字符的密文字符；依次按照同样方法找到其它字符的密文字符。当环中只剩一个字符时，则该<font color=red>剩下的最后一个字符的密文为原密钥的第一个字符</font>。
+
+下面以可见字符集<font color=red>只由小写字母组成为例来说明对应密文字符集生成过程</font>。如果密钥为：helloworld，将密钥中重复字符去掉后为：helowrd，将不在密钥中的小写字母按照升序添加在密钥后，即形成字符串：helowrdabcfgijkmnpqstuvxyz，该字符串形成的环如下图所示：
+
+<img src="/static/images/3_6.png" style="zoom:50%;" />
+
+明码的第一个字母为h，h也是环的起始位置。h的ASCII码制为104，先把h从环中删除，再从下一个字母e开始顺时针沿着环按其ASCII值移动位置标识（即：在字母e为移动第1次，共移动位置标识104次）至字母w，则h的密文字符为w。w的ASCII码制为119，然后将w从环中删除，再从下一个字母r开始顺时针沿着环移动位置标识119次至字母为l，则w的密文字符为l。依次按照同样方法找到其它字母的密文字符。环中剩下的最后一个字母为x，则x的密文字符为明码的第一个字母h。按照这种方法形成的密文转换字符表为：
+
+<img src="/static/images/3_7.png" style="zoom:50%;" />
+
+上方为原文字符，下方为对应的密文字符。由<font color=red>所有ASCII可见字符集组成的字符集密文字符生成方式与上例相同</font>。
+
+编写程序实现上述文件加密方法。<font color=red>密钥从标准输入读取</font>，待加密文件为当前目录下的<font color=red>in.txt</font>文件，该文件中的字符若是可见字符，则按照上述方法进行加密，否则<font color=red>原样输出（例如：回车换行符）</font>，加密后生成的密文文件为当前目录下的<font color=red>in_crpyt.txt</font>。
+
+**输入形式**
+
+密钥是从标准输入读取的一行字符串，可以包含任意<font color=red>ASCII码可见字符（ASCII码编码值32-126为可见字符）</font>，<font color=red>长度不超过32个字符</font>。
+
+**输出形式**
+
+加密后生成的密文文件为当前目录下的in_crpyt.txt。
+
+**样例输入**
+\`\`\`
+C Programming(Second Edition)
+假设in.txt文件内容为：
+This book is meant to help the reader learn how to program in C. It is the definitive reference guide, now in a second edition. Although the first edition was written in 1978, it continues to be a worldwide best-seller. This second edition brings the classic original up to date to include the ANSI standard.
+From the Preface:
+\`\`\`
+
+**样例输出**
+
+\`\`\`
+in_crpyt.txt文件内容为：
+KgklW#33>WklWA\^M8W83Wg\Z,W8g\WP\^u\PWZ\^PMWg3jW83W,P30P^AWkMWX5W.8WklW8g\Wu\EkMk8kt\WP\E\P\MR\W0-ku\+WM3jWkMW^Wl\R3MuW\\uk8k3M5WIZ8g3-0gW8g\WEkPl8W\\uk8k3MWj^lWjPk88\MWkMW'71G+Wk8WR3M8kM-\lW83W#\W^Wj3PZujku\W#\l8Jl\ZZ\P5WKgklWl\R3MuW\\uk8k3MW#PkM0lW8g\WRZ^llkRW3Pk0kM^ZW-,W83Wu^8\W83WkMRZ-u\W8g\WIOY.Wl8^Mu^Pu5
+4P3AW8g\WdP\E^R\(
+\`\`\`
+
+**样例说明**
+
+输入的密钥为C Programming(Second Edition)，由该密钥生成的字符串环中字符依次为：
+
+C Progamin(SecdEt)!"#$%&'*+,-./0123456789:;<=>?@ABDFGHIJKLMNOQRTUVWXYZ[\]^_\`bfhjklpqsuvwxyz{|}~
+
+形成的字符转换字符表（第一行为原ASCII字符，第二行为对应的密文字符）为：
+
+<img src="/static/images/3_8.png" style="zoom:40%;" />
+
+按照该密文转换字符表将in.txt中的内容转换成加密字符输出到in_crpyt.txt中。
+
+**评分标准**
+
+该题要求对指定的文件进行加密，提交的文件名为：encode.c。`,
+                testCases: [
+                    {
+                        input: 'hello world',
+                        files: {'in.txt': 'welcome to beihang'},
+                        expected_files: { 'in_crpyt.txt': 'I!(?|E!r6|r"!\\#eL)' }
+                    },
+                    {
+                        input: 'in.txt',
+                        files: {'in.txt': '\tin=fopen("in.txt","r");\n\tout=fopen("in_crpyt.txt","w");\n'},
+                        expected_files: { 'in_crpyt.txt': '\t&2nwi",2v(&2heHe(:(G(~S\n\tiPenwi",2v(&2\'-G"jeheHe(:(9(~S\n' }
+                    },
+                    {
+                        input: 'Data Structures',
+                        files: {'in.txt': 'This chapter summarises the most important data structures in base R. You\'ve probably used many (if not all) of them before, but you may not have thought deeply about how they are interrelated. In this brief overview, I wont discuss individual types in depth. Instead, I\'ll show you how they fit together as a whole. If you need more details, you can find them in R\'s documentation.'},
+                        expected_files: { 'in_crpyt.txt': 'R7c`o\'7N$S<Io`JvvNIc`<`oS7<ov)`Socv$)ISN#SorNSNo`SIJ\'SJI<`oc#o+N`<oP{oX)J;0<o$I)+N+(toJ`<rovN#todc/o#)SoN((po)/oS7<vo+</)I<lo+JSot)JovNto#)So7N0<oS7)JB7Sor<<$(toN+)JSo7)qoS7<toNI<oc#S<II<(NS<r{oG#oS7c`o+Ic</o)0<I0c<qloGoq)#Sorc`\'J``oc#rc0crJN(oSt$<`oc#or<$S7{oG#`S<NrloG;((o`7)qot)Jo7)qoS7<to/cSoS)B<S7<IoN`oNoq7)(<{oG/ot)Jo#<<rov)I<or<SNc(`lot)Jo\'N#o/c#roS7<voc#oP;`or)\'Jv<#SNSc)#{' }
+                    },
+                    {
+                        input: 'you\'ll see how',
+                        files: {'in.txt': 'Almost all other objects are built upon these foundations. In the OO field guide you\'ll see how more complicated objects are built of these simple pieces. Note that R has no 0-dimensional, or scalar types. Individual numbers or strings, which you might think would be scalars, are actually vectors of length one.\n\nGiven an object, the best way to understand what data structures it\'s composed of is to use str(). str() is short for structure and it gives a compact, human readable description of any R data structure.'},
+                        expected_files: { 'in_crpyt.txt': 'X:!\'kHGm::G\'Hl1TG\'o"1AHkGmT1GoL(:HGLf\')GHl1k1GN\'L)vmH(\')k#G>)GHl1G==GN(1:vGxL(v1G3\'Li::Gk11Gl\'4G!\'T1GA\'!f:(AmH1vG\'o"1AHkGmT1GoL(:HG\'NGHl1k1Gk(!f:1Gf(1A1k#G-\'H1GHlmHG}GlmkG)\'Ga/v(!1)k(\')m:BG\'TGkAm:mTGH3f1k#G>)v(Q(vLm:G)L!o1TkG\'TGkHT()xkBG4l(AlG3\'LG!(xlHGHl()DG4\'L:vGo1GkAm:mTkBGmT1GmAHLm::3GQ1AH\'TkG\'NG:1)xHlG\')1#\n\nc(Q1)Gm)G\'o"1AHBGHl1Go1kHG4m3GH\'GL)v1TkHm)vG4lmHGvmHmGkHTLAHLT1kG(HikGA\'!f\'k1vG\'NG(kGH\'GLk1GkHT,e#GkHT,eG(kGkl\'THGN\'TGkHTLAHLT1Gm)vG(HGx(Q1kGmGA\'!fmAHBGlL!m)GT1mvmo:1Gv1kAT(fH(\')G\'NGm)3G}GvmHmGkHTLAHLT1#' }
+                    },
+                    {
+                        input: 'atomic(x) || is.list(x)',
+                        files: {'in.txt': 'They differ in the types of their elements: all elements of an atomic vector must be the same type, whereas the elements of a list can have different types.\n\nNB: is.vector() does not test if an object is a vector. Instead it returns TRUE only if the object is a vector with no attributes apart from names. Use is.atomic(x) || is.list(x) to test if an object is actually a vector.'},
+                        expected_files: { 'in_crpyt.txt': 'GWQ@gNE88Q|gE?g"WQg"@\'Q-gq8g"WQE|gQ.Q&Q?"-Tgm..gQ.Q&Q?"-gq8gm?gm"q&E[gfQ["q|g&Z-"g)Qg"WQg-m&Qg"@\'Q{g<WQ|Qm-g"WQgQ.Q&Q?"-gq8gmg.E-"g[m?gWmfQgNE88Q|Q?"g"@\'Q-r\n\nH%TgE-rfQ["q|#RgNqQ-g?q"g"Q-"gE8gm?gq)+Q["gE-gmgfQ["q|rgw?-"QmNgE"g|Q"Z|?-gG]zCgq?.@gE8g"WQgq)+Q["gE-gmgfQ["q|g<E"Wg?qgm""|E)Z"Q-gm\'m|"g8|q&g?m&Q-rgz-QgE-rm"q&E[#;Rg^^gE-r.E-"#;Rg"qg"Q-"gE8gm?gq)+Q["gE-gm["Zm..@gmgfQ["q|r' }
+                    }
+                ]
+            },
+            {
+                title: '5.词频统计（数组或链表实现）',
+                description: `## 编程题目
+                
+**问题描述**
+
+编写程序统计一个英文文本文件中每个单词的出现次数（词频统计），并将统计结果按单词字典序输出到屏幕上。
+
+注：在此单词为仅由字母组成的字符序列。包含大写字母的单词应将大写字母转换为小写字母后统计。
+
+**输入形式**
+
+打开当前目录下文件“article.txt”，从中读取英文单词进行词频统计。
+
+**输出形式**
+
+程序将单词统计结果按单词字典序输出到屏幕上，每行输出一个单词及其出现次数，单词和其出现次数间由一个空格分隔，出现次数后无空格，直接为回车。
+
+**样例输入**
+\`\`\`
+当前目录下文件article.txt内容如下：
+“Do not take to heart every thing you hear.”
+“Do not spend all that you have.”
+“Do not sleep as long as you want;”
+\`\`\`
+
+**样例输出**
+\`\`\`
+all 1
+as 2
+do 3
+every 1
+have 1
+hear 1
+heart 1
+long 1
+not 3
+sleep 1
+spend 1
+take 1
+that 1
+thing 1
+to 1
+want 1
+you 3
+\`\`\`
+
+**样例说明**
+
+按单词字典序依次输出单词及其出现次数。
+
+
+**评分标准**
+
+通过所有测试点将得满分。
+
+
+ `,
+                testCases: [
+                    {
+                        files: {'article.txt': 'I will give you some advice about life.\nEat more roughage;\nDo more than others expect you to do and do it pains;\nRemember what life tells you;'},
+                        input: '',
+                        expected_output: 'about 1\nadvice 1\nand 1\ndo 3\neat 1\nexpect 1\ngive 1\ni 1\nit 1\nlife 2\nmore 2\nothers 1\npains 1\nremember 1\nroughage 1\nsome 1\ntells 1\nthan 1\nto 1\nwhat 1\nwill 1\nyou 3'
+                    },
+                    {
+                        files: {'article.txt': 'C programming language book study pascal statement buy since 1970\nlanguage book study pascal statement buy\nbook study pascal statement buy\npascal statement buy\nstatement \nbuy'},
+                        input: '',
+                        expected_output: 'book 3\nbuy 5\nc 1\nlanguage 2\npascal 4\nprogramming 1\nsince 1\nstatement 5\nstudy 3'
+                    },
+                    {
+                        files: {'article.txt': 'C since1972.C since1972.C since1972.C since1972. C since1972. C since1972. C since1972. C since1972. C since1972. C since1972. C since1972. C since1972. C since1972. C since1972.C since1972.'},
+                        input: '',
+                        expected_output: 'c 15\nsince 15'
+                    },
+                    {
+                        files: {'article.txt': 'C programming language.(C Programming Language)”C Programming Language”,since1972.'},
+                        input: '',
+                        expected_output: 'c 3\nlanguage 3\nprogramming 3\nsince 1'
+                    },
+                    {
+                        files: {'article.txt': 'C   programming             language.(\n\n\nC Programming Language)”C-PROGRAMMING-LANGUAGE”,since1972.'},
+                        input: '',
+                        expected_output: 'c 3\nlanguage 3\nprogramming 3\nsince 1'
+                    }
+                ]
+            },
+        ]
+    }
 };

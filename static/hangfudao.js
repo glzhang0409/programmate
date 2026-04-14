@@ -119,7 +119,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const urlParams = new URLSearchParams(window.location.search);
         const cgtoken = urlParams.get('cgtoken');
         const labtoken = urlParams.get('labtoken');
-        let href = 'http://10.132.24.186:5003/';
+        let href = 'https://judge.buaa.edu.cn/vdir/hfdindex';
         const params = [];
         if (cgtoken) params.push('cgtoken=' + cgtoken);
         if (labtoken) params.push('labtoken=' + labtoken);

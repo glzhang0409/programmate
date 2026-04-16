@@ -2837,15 +2837,20 @@ async function getHint(level) {
         alert('请先编写代码！');
         return;
     }
-    
+
+    // Level 1（代码诊断）使用并行四维度诊断
+    if (level === 1) {
+        return getHintParallelDiagnosis(code);
+    }
+
+    // 其他 Level（如 Level 3 代码优化）保持原有单次调用
     const display = document.getElementById('right-content-display');
     const levelNames = { 1: '代码诊断', 3: '代码优化' };
     display.innerHTML = `<p class="loading">正在生成${levelNames[level] || 'Level ' + level}...</p>`;
-    
-    // 锁定右侧其他按钮
+
     const lockType = level === 1 ? 'level1' : 'level3';
     lockRightModuleButtons(lockType);
-    
+
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/get_hint`, {
             method: 'POST',
@@ -2853,40 +2858,142 @@ async function getHint(level) {
             credentials: 'include',
             body: JSON.stringify({ level, code })
         });
-        
+
         if (!response.ok) throw new Error('获取提示失败');
-        
+
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let fullText = '';
-        
+
         display.innerHTML = '';
-        
+
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            
+
             fullText += decoder.decode(value);
             display.innerHTML = renderMarkdown(fullText);
             highlightCode(display);
         }
-        
-        // 如果是代码诊断(level1)，检查是否有错误，控制代码优化按钮状态
-        if (level === 1) {
-            updateOptimizeButtonState(fullText);
-            applyDiagnosisToEditor(fullText);
-            // 隐藏JSON标记块，只显示诊断报告
-            const displayText = stripDiagnosisJson(fullText);
-            display.innerHTML = renderMarkdown(displayText);
-            highlightCode(display);
-        }
-        
+
     } catch (error) {
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c;">获取提示失败，请重试</p>';
     } finally {
         unlockRightModuleButtons();
     }
+}
+
+// ==================== 并行四维度代码诊断 ====================
+
+async function getHintParallelDiagnosis(code) {
+    const display = document.getElementById('right-content-display');
+    lockRightModuleButtons('level1');
+
+    const dimensions = [
+        { key: 'syntax',   index: '1️⃣', name: '语法错误 (Syntax Error)',   criteria: '编译阶段直接报错，程序无法生成可执行文件' },
+        { key: 'runtime',  index: '2️⃣', name: '运行时错误 (Runtime Error)', criteria: '编译通过，但运行时程序崩溃或异常终止' },
+        { key: 'logic',    index: '3️⃣', name: '逻辑错误 (Logic Error)',     criteria: '程序正常运行不崩溃，但输出结果与题目要求不一致' },
+        { key: 'semantic', index: '4️⃣', name: '语义错误 (Semantic Error)',  criteria: '代码写法合法，但实际含义与程序员意图不符' },
+    ];
+
+    // 初始化显示骨架
+    display.innerHTML = `
+        <div id="diagnosis-report">
+            <h2>🔬 代码诊断报告</h2>
+            ${dimensions.map(d => `
+                <div id="diag-section-${d.key}" class="diagnosis-section">
+                    <h3>${d.index} ${d.name}</h3>
+                    <blockquote>判定依据：${d.criteria}</blockquote>
+                    <div id="diag-content-${d.key}"><p class="loading">诊断中...</p></div>
+                </div>
+            `).join('')}
+        </div>`;
+
+    // 每个维度的流式文本缓存
+    const dimTexts = {};
+    dimensions.forEach(d => { dimTexts[d.key] = ''; });
+
+    // 并行发起 4 个请求
+    const streamPromises = dimensions.map(dim => streamDimension(dim.key, code, dimTexts));
+
+    try {
+        await Promise.all(streamPromises);
+    } catch (error) {
+        console.error('并行诊断出错:', error);
+    }
+
+    // 全部完成后：合并四个维度的文本，进行后处理
+    const mergedText = buildMergedDiagnosisText(dimensions, dimTexts);
+    updateOptimizeButtonState(mergedText);
+    applyDiagnosisToEditor(mergedText);
+
+    // 后台保存合并诊断结果到 Redis（供 Level 2/3 使用，不阻塞 UI）
+    fetch(`${API_PREFIX}/xiaohang/save_diagnosis`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ diagnosis: mergedText })
+    }).catch(e => console.warn('保存诊断结果失败:', e));
+
+    // 最终渲染：去掉 JSON 标记块
+    const cleanedText = stripDiagnosisJson(mergedText);
+    display.innerHTML = renderMarkdown(cleanedText);
+    highlightCode(display);
+
+    unlockRightModuleButtons();
+}
+
+// 流式读取单个维度的诊断结果
+async function streamDimension(dimensionKey, code, dimTexts) {
+    const contentEl = document.getElementById(`diag-content-${dimensionKey}`);
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/diagnose_dimension`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ code, dimension: dimensionKey })
+        });
+
+        if (!response.ok) throw new Error(`维度 ${dimensionKey} 请求失败`);
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            dimTexts[dimensionKey] += decoder.decode(value);
+            if (contentEl) {
+                // 实时渲染该维度（去掉 JSON 标记块以免干扰阅读）
+                contentEl.innerHTML = renderMarkdown(stripDiagnosisJson(dimTexts[dimensionKey]));
+                highlightCode(contentEl);
+            }
+        }
+
+        // 流结束：标记完成
+        if (contentEl && !dimTexts[dimensionKey].trim()) {
+            contentEl.innerHTML = '<p>✅ 未发现问题</p>';
+        }
+
+    } catch (error) {
+        console.error(`维度 ${dimensionKey} 诊断失败:`, error);
+        if (contentEl) {
+            contentEl.innerHTML = '<p style="color:#e74c3c;">此维度诊断失败，请重试</p>';
+        }
+        dimTexts[dimensionKey] = `✅ 未发现问题`;
+    }
+}
+
+// 将四个维度的文本合并成与原单次调用兼容的格式（供 updateOptimizeButtonState / applyDiagnosisToEditor 使用）
+function buildMergedDiagnosisText(dimensions, dimTexts) {
+    let merged = '## 🔬 代码诊断报告\n\n';
+    for (const d of dimensions) {
+        merged += `### ${d.index} ${d.name}\n> 判定依据：${d.criteria}\n\n`;
+        merged += (dimTexts[d.key] || '✅ 未发现问题') + '\n\n';
+    }
+    return merged;
 }
 
 // 根据诊断结果更新代码优化按钮状态
@@ -2942,73 +3049,69 @@ function updateOptimizeButtonState(diagnosisText) {
     }
 }
 
-// 从诊断结果中提取JSON标记并应用到编辑器
+// 从诊断结果中提取JSON标记并应用到编辑器（支持多个 diagnosis-markers 块合并）
 function applyDiagnosisToEditor(diagnosisText) {
     // 先清除之前的诊断标记
     if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
         MonacoEditorManager.clearDiagnosisMarkers();
     }
-    
-    let jsonStr = null;
-    
-    // 格式1: ```diagnosis-markers\n...\n```
-    const match1 = diagnosisText.match(/```diagnosis-markers\s*\n([\s\S]*?)\n\s*```/);
-    if (match1) jsonStr = match1[1].trim();
-    
-    // 格式2: ```diagnosis-markers ... ``` (无换行)
-    if (!jsonStr) {
-        const match2 = diagnosisText.match(/```diagnosis-markers\s*([\s\S]*?)```/);
-        if (match2) jsonStr = match2[1].trim();
+
+    let allMarkers = [];
+
+    // 格式1: 提取所有 ```diagnosis-markers ... ``` 块（支持并行多块合并）
+    const markerBlockRegex = /```diagnosis-markers\s*\n?([\s\S]*?)```/g;
+    let blockMatch;
+    while ((blockMatch = markerBlockRegex.exec(diagnosisText)) !== null) {
+        try {
+            const parsed = JSON.parse(blockMatch[1].trim());
+            if (Array.isArray(parsed)) allMarkers = allMarkers.concat(parsed);
+        } catch (e) { /* 单块解析失败不影响其他块 */ }
     }
-    
-    // 格式3: 最后一个 ```json ... ``` 块
-    if (!jsonStr) {
+
+    // 格式2: 兜底 — 最后一个 ```json ... ``` 块
+    if (allMarkers.length === 0) {
         const jsonRegex = /```json\s*\n([\s\S]*?)\n\s*```/g;
         let lastMatch = null;
         let m;
-        while ((m = jsonRegex.exec(diagnosisText)) !== null) {
-            lastMatch = m;
+        while ((m = jsonRegex.exec(diagnosisText)) !== null) { lastMatch = m; }
+        if (lastMatch) {
+            try {
+                const parsed = JSON.parse(lastMatch[1].trim());
+                if (Array.isArray(parsed)) allMarkers = parsed;
+            } catch (e) { /* ignore */ }
         }
-        if (lastMatch) jsonStr = lastMatch[1].trim();
     }
-    
-    // 格式4: 直接找包含type字段的JSON数组（兜底）
-    if (!jsonStr) {
+
+    // 格式3: 兜底 — 直接找包含 type 字段的 JSON 数组
+    if (allMarkers.length === 0) {
         const match4 = diagnosisText.match(/\[\s*\{[\s\S]*?"type"\s*:\s*"(syntax|runtime|logic|semantic)"[\s\S]*?\}\s*\]/);
-        if (match4) jsonStr = match4[0];
+        if (match4) {
+            try {
+                const parsed = JSON.parse(match4[0]);
+                if (Array.isArray(parsed)) allMarkers = parsed;
+            } catch (e) { /* ignore */ }
+        }
     }
-    
-    if (!jsonStr) {
-        console.log('诊断结果中未找到JSON标记数据');
+
+    if (allMarkers.length === 0) {
+        console.log('诊断结果：无错误标记');
         return;
     }
-    
-    try {
-        const markers = JSON.parse(jsonStr);
-        
-        if (!Array.isArray(markers) || markers.length === 0) {
-            console.log('诊断结果：无错误标记');
-            return;
-        }
-        
-        // 兼容两种字段名: startLine/endLine 或 line/endLine
-        const validMarkers = markers.filter(m => {
-            const lineNum = m.startLine || m.line;
-            return m && typeof lineNum === 'number' && lineNum > 0 && m.type && m.message;
-        }).map(m => ({
-            startLine: m.startLine || m.line,
-            endLine: m.endLine || m.startLine || m.line,
-            type: m.type,
-            message: m.message
-        }));
-        
-        if (validMarkers.length > 0 && typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.setDiagnosisMarkers) {
-            MonacoEditorManager.setDiagnosisMarkers(validMarkers);
-            console.log(`已在编辑器中标记 ${validMarkers.length} 个诊断问题`);
-        }
-        
-    } catch (e) {
-        console.error('解析诊断JSON标记失败:', e, 'JSON内容:', jsonStr);
+
+    // 兼容两种字段名: startLine/endLine 或 line/endLine
+    const validMarkers = allMarkers.filter(m => {
+        const lineNum = m.startLine || m.line;
+        return m && typeof lineNum === 'number' && lineNum > 0 && m.type && m.message;
+    }).map(m => ({
+        startLine: m.startLine || m.line,
+        endLine: m.endLine || m.startLine || m.line,
+        type: m.type,
+        message: m.message
+    }));
+
+    if (validMarkers.length > 0 && typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.setDiagnosisMarkers) {
+        MonacoEditorManager.setDiagnosisMarkers(validMarkers);
+        console.log(`已在编辑器中标记 ${validMarkers.length} 个诊断问题`);
     }
 }
 
@@ -6637,5 +6740,370 @@ async function confirmCustomProblem() {
     } catch (error) {
         console.error('Error:', error);
         display.innerHTML = '<p style="color:#e74c3c;">网络错误，请重试</p>';
+    }
+}
+
+// ==================== 练习历史（持久化） ====================
+
+let practiceHistoryPage = 1;
+let practiceHistoryTotalPages = 1;
+let practiceHistoryTopicFilter = '';
+let practiceHistoryStatusFilter = '';
+
+function showPracticeHistory() {
+    const existing = document.getElementById('practice-history-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'practice-history-modal';
+    modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);display:flex;justify-content:center;align-items:center;z-index:1000;';
+    modal.innerHTML = `
+        <div style="background:#fff;border-radius:12px;width:800px;max-width:92%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,0.3);">
+            <div style="padding:16px 20px;border-bottom:1px solid #eee;">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <h3 style="margin:0;font-size:18px;color:#333;">📚 练习历史</h3>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <select id="ph-topic-filter" onchange="filterPracticeHistory()" style="padding:4px 8px;border:1px solid #ddd;border-radius:4px;font-size:12px;">
+                            <option value="">全部知识点</option>
+                        </select>
+                        <select id="ph-status-filter" onchange="filterPracticeHistory()" style="padding:4px 8px;border:1px solid #ddd;border-radius:4px;font-size:12px;">
+                            <option value="">全部状态</option>
+                            <option value="in_progress">进行中</option>
+                            <option value="solved">已解决</option>
+                            <option value="abandoned">已放弃</option>
+                        </select>
+                        <button onclick="showTopicStatsPanel()" style="padding:4px 12px;border:1px solid #4facfe;border-radius:4px;background:#f0f8ff;color:#2563EB;font-size:12px;cursor:pointer;">📊 统计</button>
+                        <button onclick="closePracticeHistory()" style="background:none;border:none;color:#999;font-size:24px;cursor:pointer;line-height:1;">&times;</button>
+                    </div>
+                </div>
+            </div>
+            <div id="ph-content" style="flex:1;overflow-y:auto;padding:16px 20px;">
+                <p style="text-align:center;color:#888;padding:40px;">加载中...</p>
+            </div>
+            <div id="ph-pagination" style="padding:12px 20px;border-top:1px solid #eee;display:flex;justify-content:center;align-items:center;gap:10px;"></div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    modal.addEventListener('click', function(e) { if (e.target === modal) closePracticeHistory(); });
+
+    const topicSelect = document.getElementById('ph-topic-filter');
+    KNOWLEDGE_POINTS.forEach(function(kp) {
+        const opt = document.createElement('option');
+        opt.value = kp; opt.textContent = kp;
+        topicSelect.appendChild(opt);
+    });
+
+    practiceHistoryPage = 1;
+    loadPracticeHistory();
+}
+
+function closePracticeHistory() {
+    const modal = document.getElementById('practice-history-modal');
+    if (modal) modal.remove();
+}
+
+function togglePracticeSubmission(elementId) {
+    const el = document.getElementById(elementId);
+    if (el) {
+        el.style.display = el.style.display === 'none' ? 'block' : 'none';
+        if (el.style.display === 'block') highlightCode(el);
+    }
+}
+
+function filterPracticeHistory() {
+    practiceHistoryTopicFilter = document.getElementById('ph-topic-filter').value;
+    practiceHistoryStatusFilter = document.getElementById('ph-status-filter').value;
+    practiceHistoryPage = 1;
+    loadPracticeHistory();
+}
+
+async function loadPracticeHistory() {
+    const content = document.getElementById('ph-content');
+    if (!content) return;
+    content.innerHTML = '<p style="text-align:center;color:#888;padding:40px;">加载中...</p>';
+
+    try {
+        let url = `${API_PREFIX}/xiaohang/practice_history?page=${practiceHistoryPage}&per_page=10`;
+        if (practiceHistoryTopicFilter) url += '&topic=' + encodeURIComponent(practiceHistoryTopicFilter);
+        if (practiceHistoryStatusFilter) url += '&status=' + encodeURIComponent(practiceHistoryStatusFilter);
+
+        const resp = await fetch(url, { credentials: 'include' });
+        const data = await resp.json();
+        practiceHistoryTotalPages = data.pages || 1;
+
+        if (!data.problems || data.problems.length === 0) {
+            content.innerHTML = '<div style="text-align:center;padding:60px 20px;color:#999;"><div style="font-size:48px;margin-bottom:16px;">📝</div><p style="font-size:16px;margin-bottom:8px;">暂无练习记录</p><p style="font-size:13px;">选择知识点开始练习后，记录会自动保存在这里</p></div>';
+            document.getElementById('ph-pagination').innerHTML = '';
+            return;
+        }
+
+        let html = '';
+        data.problems.forEach(function(p) {
+            const statusMap = { 'in_progress': { icon: '🔄', text: '进行中', color: '#f39c12' }, 'solved': { icon: '✅', text: '已解决', color: '#27ae60' }, 'abandoned': { icon: '⏹', text: '已放弃', color: '#999' } };
+            const st = statusMap[p.status] || statusMap['in_progress'];
+            const diffColors = { '简单': '#27ae60', '中等': '#f39c12', '困难': '#e74c3c', '自主出题': '#9b59b6' };
+            const diffColor = diffColors[p.difficulty] || '#888';
+            const summary = escapeHtmlForHistory(p.problem_summary || '');
+            const timeStr = p.updated_at ? new Date(p.updated_at).toLocaleString('zh-CN') : '';
+            const accuracy = p.attempt_count > 0 ? (p.accuracy + '%') : '-';
+
+            html += `<div style="border:1px solid #eee;border-radius:10px;margin-bottom:10px;overflow:hidden;transition:box-shadow 0.2s;" onmouseover="this.style.boxShadow='0 4px 12px rgba(0,0,0,0.08)'" onmouseout="this.style.boxShadow='none'">`;
+            html += `<div style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;">`;
+            html += `<div style="flex:1;min-width:0;">`;
+            html += `<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">`;
+            html += `<span style="font-size:14px;">${st.icon}</span>`;
+            html += `<span style="color:${st.color};font-weight:600;font-size:12px;">${st.text}</span>`;
+            html += `<span style="background:${diffColor};color:#fff;padding:1px 7px;border-radius:4px;font-size:11px;">${p.difficulty || ''}</span>`;
+            html += `<span style="background:#f0f0f0;color:#666;padding:1px 7px;border-radius:4px;font-size:11px;">${p.topic || ''}</span>`;
+            html += `<span style="background:#e8f4ff;color:#2563EB;padding:1px 7px;border-radius:4px;font-size:11px;">${p.language || 'C'}</span>`;
+            html += `<span style="color:#aaa;font-size:11px;margin-left:4px;">提交${p.attempt_count}次 · 正确率${accuracy}</span>`;
+            html += `</div>`;
+            html += `<div style="color:#555;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${summary}</div>`;
+            html += `</div>`;
+            html += `<div style="display:flex;align-items:center;gap:8px;margin-left:12px;flex-shrink:0;">`;
+            html += `<span style="color:#bbb;font-size:11px;white-space:nowrap;">${timeStr}</span>`;
+            html += `<button onclick="viewProblemDetail(${p.id})" style="padding:4px 10px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;font-size:11px;white-space:nowrap;">详情</button>`;
+            if (p.status === 'in_progress') {
+                html += `<button onclick="resumePracticeProblem(${p.id})" style="padding:4px 10px;border:1px solid #4facfe;border-radius:4px;background:#f0f8ff;color:#2563EB;cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap;">继续</button>`;
+            } else if (p.status === 'solved') {
+                html += `<button onclick="resumePracticeProblem(${p.id})" style="padding:4px 10px;border:1px solid #27ae60;border-radius:4px;background:#f0fff0;color:#27ae60;cursor:pointer;font-size:11px;white-space:nowrap;">再做</button>`;
+            }
+            html += `</div></div></div>`;
+        });
+
+        content.innerHTML = html;
+        renderPracticePagination(data.page, data.pages, data.total);
+    } catch (err) {
+        console.error('加载练习历史失败:', err);
+        content.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px;">加载失败，请重试</p>';
+    }
+}
+
+function renderPracticePagination(current, total, totalRecords) {
+    const container = document.getElementById('ph-pagination');
+    if (!container) return;
+    if (total <= 1) {
+        container.innerHTML = '<span style="color:#999;font-size:12px;">共 ' + totalRecords + ' 道题目</span>';
+        return;
+    }
+    let html = '<span style="color:#999;font-size:12px;margin-right:10px;">共 ' + totalRecords + ' 道</span>';
+    if (current > 1) html += '<button onclick="goPracticePage(' + (current - 1) + ')" style="padding:4px 10px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;">上一页</button>';
+    html += '<span style="font-size:13px;color:#555;margin:0 8px;">' + current + ' / ' + total + '</span>';
+    if (current < total) html += '<button onclick="goPracticePage(' + (current + 1) + ')" style="padding:4px 10px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;">下一页</button>';
+    container.innerHTML = html;
+}
+
+function goPracticePage(page) {
+    if (page < 1 || page > practiceHistoryTotalPages) return;
+    practiceHistoryPage = page;
+    loadPracticeHistory();
+}
+
+async function viewProblemDetail(problemId) {
+    try {
+        const resp = await fetch(`${API_PREFIX}/xiaohang/problem_detail/${problemId}`, { credentials: 'include' });
+        if (!resp.ok) { alert('获取详情失败'); return; }
+        const data = await resp.json();
+
+        const content = document.getElementById('ph-content');
+        if (!content) return;
+
+        const statusMap = { 'in_progress': '🔄 进行中', 'solved': '✅ 已解决', 'abandoned': '⏹ 已放弃' };
+        const problemHtml = renderMarkdown(data.problem_text || '');
+        let subsHtml = '';
+        if (data.submissions && data.submissions.length > 0) {
+            data.submissions.forEach(function(s) {
+                const icon = s.is_correct ? '✅' : '❌';
+                const codeEscaped = escapeHtmlForHistory(s.submitted_code || '');
+                const diagHtml = renderMarkdown(s.diagnosis_result || '');
+                const t = s.created_at ? new Date(s.created_at).toLocaleString('zh-CN') : '';
+                subsHtml += `<div style="border:1px solid #eee;border-radius:8px;margin-bottom:8px;overflow:hidden;">`;
+                subsHtml += `<div style="padding:10px 14px;background:#fafafa;display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="togglePracticeSubmission('ph-sub-${s.id}')">`;
+                subsHtml += `<span>${icon} 第${s.attempt_number}次提交</span><span style="color:#aaa;font-size:12px;">${t}</span>`;
+                subsHtml += `</div>`;
+                subsHtml += `<div id="ph-sub-${s.id}" style="display:none;padding:12px 14px;border-top:1px solid #f0f0f0;">`;
+                subsHtml += `<div style="margin-bottom:8px;font-weight:600;font-size:12px;color:#555;">💻 提交代码</div>`;
+                subsHtml += `<pre style="background:#1e1e1e;color:#d4d4d4;padding:10px;border-radius:6px;font-size:12px;overflow-x:auto;max-height:200px;overflow-y:auto;margin:0 0 8px;"><code>${codeEscaped}</code></pre>`;
+                subsHtml += `<div style="font-weight:600;font-size:12px;color:#555;margin-bottom:4px;">📊 判定结果</div>`;
+                subsHtml += `<div class="markdown-body" style="font-size:12px;">${diagHtml}</div>`;
+                subsHtml += `</div></div>`;
+            });
+        } else {
+            subsHtml = '<p style="color:#999;text-align:center;padding:20px;">暂无提交记录</p>';
+        }
+
+        content.innerHTML = `
+            <div style="margin-bottom:12px;">
+                <button onclick="loadPracticeHistory()" style="padding:4px 12px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;">← 返回列表</button>
+                <span style="margin-left:12px;font-size:13px;color:#555;">${statusMap[data.status] || data.status} · 提交${data.attempt_count}次 · 正确${data.correct_count}次</span>
+            </div>
+            <div style="margin-bottom:16px;">
+                <div style="font-weight:600;margin-bottom:6px;font-size:14px;color:#333;">📄 题目内容</div>
+                <div class="markdown-body" style="background:#fafafa;padding:12px;border-radius:8px;border:1px solid #eee;font-size:13px;max-height:250px;overflow-y:auto;">${problemHtml}</div>
+            </div>
+            <div>
+                <div style="font-weight:600;margin-bottom:6px;font-size:14px;color:#333;">📝 提交记录 (${data.submissions ? data.submissions.length : 0}次)</div>
+                ${subsHtml}
+            </div>
+        `;
+        highlightCode(content);
+    } catch (err) {
+        console.error('查看详情失败:', err);
+        alert('获取详情失败，请重试');
+    }
+}
+
+async function resumePracticeProblem(problemId) {
+    try {
+        const resp = await fetch(`${API_PREFIX}/xiaohang/resume_problem/${problemId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include'
+        });
+        if (!resp.ok) { alert('恢复题目失败'); return; }
+        const data = await resp.json();
+
+        // 关闭历史弹窗
+        closePracticeHistory();
+
+        // === 1. 退出作业模式，与 selectKnowledge 一致 ===
+        homeworkMode = false;
+        currentHomeworkId = '';
+        currentHomeworkProblemIdx = 0;
+        homeworkHasPregenModules = false;
+
+        // === 2. 更新全局会话状态 ===
+        sessionId = data.session_id;
+        selectedTopic = data.topics[0] || '';
+        currentDifficulty = data.difficulty;
+
+        // === 3. 进入练习页面，与 enterPracticePage 一致 ===
+        document.getElementById('selection-page').classList.add('hidden');
+        document.getElementById('practice-page').classList.add('active');
+        restoreKnowledgeDifficultySelector();
+        initMonacoEditor();
+
+        // === 4. 重置所有状态，与 generateProblem 开头一致 ===
+        // 清除诊断标记
+        if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
+            MonacoEditorManager.clearDiagnosisMarkers();
+        }
+        diagnosisHasErrors = true;
+        codeIsCorrect = false;
+        updateRightButtonsAfterSubmit();
+
+        // 重置左侧按钮
+        setActiveLeftButton('题目');
+        currentLeftType = '题目';
+
+        // 重置预生成状态
+        pregenerateStarted = false;
+        pregeneratedModules.clear();
+        pregeneratingModule = null;
+        analysisGenerated = false;
+        frameworkGenerated = false;
+        resetBackgroundCache();
+
+        // 重置右侧模块锁定
+        isRightModuleGenerating = false;
+        currentRightGeneratingType = null;
+
+        // === 5. 显示题目内容 ===
+        const display = document.getElementById('left-content-display');
+        problemContent = data.problem_text;
+        display.innerHTML = renderMarkdown(data.problem_text);
+        highlightCode(display);
+
+        // === 6. 恢复上次代码到编辑器 ===
+        if (data.last_code) {
+            setTimeout(() => {
+                if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.setCode) {
+                    MonacoEditorManager.setCode(data.last_code);
+                } else {
+                    setEditorCode(data.last_code);
+                }
+            }, 500);
+        }
+
+        // === 7. 启动后台自动预生成链 / 直接标记已有模块就绪 ===
+        if (data.has_modules && data.available_modules && data.available_modules.length > 0) {
+            // 本地题库有预生成的四大模块，直接标记为已完成，不重新调用大模型
+            console.log('[恢复题目] 检测到预生成模块:', data.available_modules);
+            const mods = data.available_modules;
+            if (mods.includes('思路')) {
+                analysisGenerated = true;
+                bgAnalysisStarted = true;
+                bgAnalysisCompleted = true;
+                bgAnalysisText = '[pregenerated]';
+                updateModuleButtonStatus('思路', 'ready');
+            }
+            if (mods.includes('框架')) {
+                frameworkGenerated = true;
+                pregeneratedModules.add('框架');
+                updateModuleButtonStatus('框架', 'ready');
+            }
+            if (mods.includes('伪代码')) {
+                pregeneratedModules.add('伪代码');
+                updateModuleButtonStatus('伪代码', 'ready');
+            }
+            if (mods.includes('核心语句')) {
+                bgCoreStarted = true;
+                bgCoreCompleted = true;
+                bgCoreText = '[pregenerated]';
+                pregeneratedModules.add('核心语句');
+                updateModuleButtonStatus('核心语句', 'ready');
+            }
+            pregenerateStarted = true;
+            // 标准答案已在Redis中，后台生成答案也标记完成
+            bgAnswerStarted = true;
+            bgAnswerCompleted = true;
+            bgAnswerText = '[pregenerated]';
+        } else {
+            // 无预缓存模块，走正常后台自动预生成链
+            triggerBackgroundChain();
+        }
+
+    } catch (err) {
+        console.error('恢复题目失败:', err);
+        alert('网络错误，请重试');
+    }
+}
+
+async function showTopicStatsPanel() {
+    const content = document.getElementById('ph-content');
+    if (!content) return;
+    content.innerHTML = '<p style="text-align:center;color:#888;padding:40px;">加载统计...</p>';
+
+    try {
+        const resp = await fetch(`${API_PREFIX}/xiaohang/topic_stats`, { credentials: 'include' });
+        const data = await resp.json();
+        const stats = data.stats || [];
+
+        if (stats.length === 0) {
+            content.innerHTML = '<div style="text-align:center;padding:60px;color:#999;"><div style="font-size:48px;margin-bottom:16px;">📊</div><p>暂无练习数据</p></div>';
+            return;
+        }
+
+        let html = '<div style="margin-bottom:12px;"><button onclick="loadPracticeHistory()" style="padding:4px 12px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;">← 返回列表</button></div>';
+        html += '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
+        html += '<thead><tr style="background:#f8f9fa;"><th style="padding:10px 12px;text-align:left;border-bottom:2px solid #eee;">知识点</th><th style="padding:10px 8px;text-align:center;border-bottom:2px solid #eee;">题目数</th><th style="padding:10px 8px;text-align:center;border-bottom:2px solid #eee;">已解决</th><th style="padding:10px 8px;text-align:center;border-bottom:2px solid #eee;">提交次数</th><th style="padding:10px 8px;text-align:center;border-bottom:2px solid #eee;">正确率</th><th style="padding:10px 8px;text-align:center;border-bottom:2px solid #eee;">最近练习</th></tr></thead>';
+        html += '<tbody>';
+        stats.forEach(function(s) {
+            const accColor = s.accuracy >= 80 ? '#27ae60' : s.accuracy >= 50 ? '#f39c12' : '#e74c3c';
+            const lastTime = s.last_practice ? new Date(s.last_practice).toLocaleDateString('zh-CN') : '-';
+            html += `<tr style="border-bottom:1px solid #f0f0f0;">`;
+            html += `<td style="padding:10px 12px;font-weight:500;">${s.topic}</td>`;
+            html += `<td style="padding:10px 8px;text-align:center;">${s.total_problems}</td>`;
+            html += `<td style="padding:10px 8px;text-align:center;color:#27ae60;">${s.solved_count}</td>`;
+            html += `<td style="padding:10px 8px;text-align:center;">${s.total_attempts}</td>`;
+            html += `<td style="padding:10px 8px;text-align:center;color:${accColor};font-weight:600;">${s.accuracy}%</td>`;
+            html += `<td style="padding:10px 8px;text-align:center;color:#999;">${lastTime}</td>`;
+            html += `</tr>`;
+        });
+        html += '</tbody></table>';
+        content.innerHTML = html;
+    } catch (err) {
+        console.error('加载统计失败:', err);
+        content.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px;">加载失败</p>';
     }
 }

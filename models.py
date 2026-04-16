@@ -21,6 +21,7 @@ class Student(db.Model):
     # 关系
     answer_records = db.relationship('AnswerRecord', backref='student', lazy='dynamic')
     mastery_records = db.relationship('KnowledgeMastery', backref='student', lazy='dynamic')
+    practice_problems = db.relationship('PracticeProblem', backref='student', lazy='dynamic')
 
     def to_dict(self):
         return {
@@ -32,8 +33,97 @@ class Student(db.Model):
         }
 
 
+class PracticeProblem(db.Model):
+    """练习题目表 - 持久化存储每道生成/选取的题目"""
+    __tablename__ = 'practice_problems'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    student_db_id = db.Column(db.Integer, db.ForeignKey('students.id'), nullable=False)
+    topic = db.Column(db.String(100), nullable=False, comment='知识点（逗号分隔）')
+    difficulty = db.Column(db.String(20), default='简单', comment='难度')
+    language = db.Column(db.String(20), default='C', comment='编程语言')
+    problem_text = db.Column(db.Text, nullable=False, comment='题目内容')
+    standard_answer = db.Column(db.Text, default='', comment='标准答案')
+    source = db.Column(db.String(50), default='llm_generated', comment='来源: local_problem_bank/llm_generated/custom')
+    local_problem_id = db.Column(db.String(100), default='', comment='本地题库ID（如有）')
+    status = db.Column(db.String(20), default='in_progress', comment='状态: in_progress/solved/abandoned')
+    attempt_count = db.Column(db.Integer, default=0, comment='提交次数')
+    correct_count = db.Column(db.Integer, default=0, comment='正确次数')
+    first_correct_at = db.Column(db.DateTime, nullable=True, comment='首次正确时间')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # 关系
+    submissions = db.relationship('CodeSubmission', backref='problem', lazy='dynamic',
+                                  order_by='CodeSubmission.created_at.desc()')
+
+    def to_dict(self, include_submissions=False):
+        result = {
+            'id': self.id,
+            'student_id': self.student.student_id if self.student else None,
+            'topic': self.topic,
+            'difficulty': self.difficulty,
+            'language': self.language,
+            'problem_text': self.problem_text,
+            'source': self.source,
+            'status': self.status,
+            'attempt_count': self.attempt_count,
+            'correct_count': self.correct_count,
+            'accuracy': round(self.correct_count / self.attempt_count * 100, 1) if self.attempt_count > 0 else 0,
+            'first_correct_at': self.first_correct_at.isoformat() if self.first_correct_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+        if include_submissions:
+            result['submissions'] = [s.to_dict() for s in self.submissions.order_by(CodeSubmission.created_at.asc()).all()]
+        return result
+
+    def to_summary_dict(self):
+        """精简摘要，用于列表展示"""
+        # 截取题目前100个字符作为摘要
+        summary = self.problem_text[:100] + '...' if len(self.problem_text) > 100 else self.problem_text
+        return {
+            'id': self.id,
+            'topic': self.topic,
+            'difficulty': self.difficulty,
+            'language': self.language,
+            'problem_summary': summary,
+            'status': self.status,
+            'attempt_count': self.attempt_count,
+            'correct_count': self.correct_count,
+            'accuracy': round(self.correct_count / self.attempt_count * 100, 1) if self.attempt_count > 0 else 0,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+
+class CodeSubmission(db.Model):
+    """代码提交记录表 - 记录每次提交的代码和结果"""
+    __tablename__ = 'code_submissions'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    problem_id = db.Column(db.Integer, db.ForeignKey('practice_problems.id'), nullable=False)
+    student_db_id = db.Column(db.Integer, db.ForeignKey('students.id'), nullable=False)
+    attempt_number = db.Column(db.Integer, default=1, comment='第几次提交')
+    submitted_code = db.Column(db.Text, nullable=False, comment='提交的代码')
+    diagnosis_result = db.Column(db.Text, default='', comment='诊断/判定结果')
+    is_correct = db.Column(db.Boolean, default=False, comment='是否正确')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'problem_id': self.problem_id,
+            'attempt_number': self.attempt_number,
+            'submitted_code': self.submitted_code,
+            'diagnosis_result': self.diagnosis_result,
+            'is_correct': self.is_correct,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+
+
 class AnswerRecord(db.Model):
-    """答题记录表"""
+    """答题记录表（保留兼容旧数据）"""
     __tablename__ = 'answer_records'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -46,6 +136,7 @@ class AnswerRecord(db.Model):
     diagnosis_result = db.Column(db.Text, comment='诊断结果')
     is_correct = db.Column(db.Boolean, default=False, comment='是否正确')
     language = db.Column(db.String(20), default='C', comment='编程语言')
+    practice_problem_id = db.Column(db.Integer, db.ForeignKey('practice_problems.id'), nullable=True, comment='关联的练习题目ID')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def to_dict(self):
@@ -59,6 +150,7 @@ class AnswerRecord(db.Model):
             'submitted_code': self.submitted_code,
             'is_correct': self.is_correct,
             'language': self.language,
+            'practice_problem_id': self.practice_problem_id,
             'created_at': self.created_at.isoformat() if self.created_at else None
         }
 
@@ -103,8 +195,143 @@ def get_or_create_student(student_id, name='', class_name=''):
     return student
 
 
+# ---------------------- 练习题目持久化 ----------------------
+
+def save_practice_problem(student_id, topic, difficulty, problem_text,
+                          standard_answer='', language='C', source='llm_generated',
+                          local_problem_id=''):
+    """持久化保存一道练习题目，返回 PracticeProblem 对象"""
+    student = get_or_create_student(student_id)
+    problem = PracticeProblem(
+        student_db_id=student.id,
+        topic=topic,
+        difficulty=difficulty,
+        language=language,
+        problem_text=problem_text,
+        standard_answer=standard_answer,
+        source=source,
+        local_problem_id=local_problem_id,
+        status='in_progress'
+    )
+    db.session.add(problem)
+    db.session.commit()
+    return problem
+
+
+def update_practice_problem_answer(problem_id, standard_answer):
+    """更新题目的标准答案（异步生成完成后调用）"""
+    problem = PracticeProblem.query.get(problem_id)
+    if problem:
+        problem.standard_answer = standard_answer
+        problem.updated_at = datetime.utcnow()
+        db.session.commit()
+    return problem
+
+
+def save_code_submission(problem_id, student_id, submitted_code, diagnosis_result, is_correct):
+    """保存一次代码提交，并更新题目统计"""
+    student = get_or_create_student(student_id)
+    problem = PracticeProblem.query.get(problem_id)
+    if not problem:
+        return None
+
+    # 计算本次提交序号
+    attempt_number = problem.attempt_count + 1
+
+    submission = CodeSubmission(
+        problem_id=problem_id,
+        student_db_id=student.id,
+        attempt_number=attempt_number,
+        submitted_code=submitted_code,
+        diagnosis_result=diagnosis_result,
+        is_correct=is_correct
+    )
+    db.session.add(submission)
+
+    # 更新题目统计
+    problem.attempt_count = attempt_number
+    if is_correct:
+        problem.correct_count += 1
+        if not problem.first_correct_at:
+            problem.first_correct_at = datetime.utcnow()
+        problem.status = 'solved'
+    problem.updated_at = datetime.utcnow()
+
+    db.session.commit()
+    return submission
+
+
+def get_practice_history(student_id, topic=None, status=None, page=1, per_page=20):
+    """查询学生的练习题目历史"""
+    student = Student.query.filter_by(student_id=student_id).first()
+    if not student:
+        return {'problems': [], 'total': 0, 'page': page, 'pages': 0}
+
+    query = PracticeProblem.query.filter_by(student_db_id=student.id)
+    if topic:
+        query = query.filter(PracticeProblem.topic.like(f'%{topic}%'))
+    if status:
+        query = query.filter_by(status=status)
+    query = query.order_by(PracticeProblem.updated_at.desc())
+
+    pagination = query.paginate(page=page, per_page=per_page, error_out=False)
+    return {
+        'problems': [p.to_summary_dict() for p in pagination.items],
+        'total': pagination.total,
+        'page': page,
+        'pages': pagination.pages
+    }
+
+
+def get_practice_problem_detail(problem_id, student_id=None):
+    """获取题目详情，包括所有提交记录"""
+    problem = PracticeProblem.query.get(problem_id)
+    if not problem:
+        return None
+    if student_id:
+        student = Student.query.filter_by(student_id=student_id).first()
+        if not student or problem.student_db_id != student.id:
+            return None
+    return problem.to_dict(include_submissions=True)
+
+
+def get_topic_practice_stats(student_id):
+    """获取学生各知识点的练习统计"""
+    student = Student.query.filter_by(student_id=student_id).first()
+    if not student:
+        return []
+
+    from sqlalchemy import func, case
+    stats = db.session.query(
+        PracticeProblem.topic,
+        func.count(PracticeProblem.id).label('total_problems'),
+        func.sum(case((PracticeProblem.status == 'solved', 1), else_=0)).label('solved_count'),
+        func.sum(PracticeProblem.attempt_count).label('total_attempts'),
+        func.sum(PracticeProblem.correct_count).label('total_correct'),
+        func.max(PracticeProblem.updated_at).label('last_practice')
+    ).filter_by(student_db_id=student.id).group_by(PracticeProblem.topic).all()
+
+    result = []
+    for s in stats:
+        total_attempts = int(s.total_attempts or 0)
+        total_correct = int(s.total_correct or 0)
+        result.append({
+            'topic': s.topic,
+            'total_problems': s.total_problems,
+            'solved_count': int(s.solved_count or 0),
+            'total_attempts': total_attempts,
+            'total_correct': total_correct,
+            'accuracy': round(total_correct / total_attempts * 100, 1) if total_attempts > 0 else 0,
+            'last_practice': s.last_practice.isoformat() if s.last_practice else None
+        })
+    return result
+
+
+# ---------------------- 旧版答题记录（保留兼容） ----------------------
+
 def save_answer_record(student_id, session_id, topic, difficulty, problem_text,
-                       submitted_code, diagnosis_result, is_correct, language='C'):
+                       submitted_code, diagnosis_result, is_correct, language='C',
+                       practice_problem_id=None):
     """保存答题记录并更新知识点掌握度"""
     student = get_or_create_student(student_id)
 
@@ -118,7 +345,8 @@ def save_answer_record(student_id, session_id, topic, difficulty, problem_text,
         submitted_code=submitted_code,
         diagnosis_result=diagnosis_result,
         is_correct=is_correct,
-        language=language
+        language=language,
+        practice_problem_id=practice_problem_id
     )
     db.session.add(record)
 

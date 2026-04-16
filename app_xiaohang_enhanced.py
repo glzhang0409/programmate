@@ -10,12 +10,15 @@
 """
 from flask import Blueprint, request, jsonify, Response, stream_with_context, session
 from config import XiaohangLLM, get_system_base_prompt, get_system_prompts, get_llm
-from models import save_answer_record
+from models import (save_answer_record, save_practice_problem, update_practice_problem_answer,
+                     save_code_submission, get_practice_history, get_practice_problem_detail,
+                     get_topic_practice_stats, PracticeProblem, db)
 import json
 import uuid
 import time
 import os
 import random
+from datetime import datetime
 
 # 创建Blueprint
 xiaohang_enhanced_bp = Blueprint('xiaohang_enhanced', __name__, url_prefix='/api/xiaohang')
@@ -479,11 +482,15 @@ def generate_problem():
     redis_client = get_redis_client()
     problem_key = f"xiaohang_problem:{session_id}"
     
+    # 获取学生ID用于持久化
+    student_id_number = session.get('student_id_number', 'anonymous')
+
     def generate_response():
         try:
             # 清理之前的模块输出（新题目需要重新生成所有模块）
             clear_all_guidance_outputs(session_id)
             language = session.get('xiaohang_language', 'C')
+            topic_str = ', '.join(topics)
             local_problem = choose_local_problem(topics, difficulty, language=language)
 
             if local_problem:
@@ -499,6 +506,24 @@ def generate_problem():
                     "source": "local_problem_bank",
                     "timestamp": time.time()
                 }
+
+                # 持久化到 MySQL
+                try:
+                    pp = save_practice_problem(
+                        student_id=student_id_number,
+                        topic=topic_str,
+                        difficulty=local_problem.get("difficulty", difficulty),
+                        problem_text=local_problem.get("problem", ""),
+                        standard_answer=local_problem.get("standard_answer", ""),
+                        language=language,
+                        source='local_problem_bank',
+                        local_problem_id=str(local_problem.get("id", ""))
+                    )
+                    problem_info["practice_problem_id"] = pp.id
+                    session['current_practice_problem_id'] = pp.id
+                except Exception as db_err:
+                    print(f"[DB] 持久化本地题目失败: {db_err}")
+
                 redis_client.setex(problem_key, 3600, json.dumps(problem_info, ensure_ascii=False))
                 prime_guidance_outputs_from_problem(session_id, problem_info)
 
@@ -546,6 +571,23 @@ def generate_problem():
                 problem_text += content_piece
                 yield content_piece
             
+            # 持久化题目到 MySQL
+            practice_problem_id = None
+            try:
+                pp = save_practice_problem(
+                    student_id=student_id_number,
+                    topic=topic_str,
+                    difficulty=difficulty,
+                    problem_text=problem_text,
+                    standard_answer='',
+                    language=language,
+                    source='llm_generated'
+                )
+                practice_problem_id = pp.id
+                session['current_practice_problem_id'] = pp.id
+            except Exception as db_err:
+                print(f"[DB] 持久化LLM题目失败: {db_err}")
+
             # 题目生成完成后，立即存储到Redis（先不含标准答案）
             # 这样用户可以立即开始使用辅导功能
             redis_client.setex(
@@ -558,6 +600,7 @@ def generate_problem():
                     "topics": topics,
                     "modules": {},
                     "source": "llm_generated",
+                    "practice_problem_id": practice_problem_id,
                     "timestamp": time.time()
                 })
             )
@@ -598,6 +641,13 @@ def generate_problem():
             for content_piece in llm._call(answer_prompt):
                 standard_answer += content_piece
             
+            # 更新 MySQL 中的标准答案
+            if practice_problem_id:
+                try:
+                    update_practice_problem_answer(practice_problem_id, standard_answer)
+                except Exception as db_err:
+                    print(f"[DB] 更新标准答案失败: {db_err}")
+
             # 更新Redis中的标准答案
             redis_client.setex(
                 problem_key,
@@ -610,6 +660,7 @@ def generate_problem():
                     "topics": topics,
                     "modules": {},
                     "source": "llm_generated",
+                    "practice_problem_id": practice_problem_id,
                     "timestamp": time.time()
                 })
             )
@@ -637,8 +688,28 @@ def set_custom_problem():
     redis_client = get_redis_client()
     problem_key = f"xiaohang_problem:{session_id}"
 
+    student_id_number = session.get('student_id_number', 'anonymous')
+
     # 清理之前的模块输出
     clear_all_guidance_outputs(session_id)
+
+    # 持久化到 MySQL
+    practice_problem_id = None
+    try:
+        topic_str = ', '.join(topics)
+        pp = save_practice_problem(
+            student_id=student_id_number,
+            topic=topic_str,
+            difficulty='自主出题',
+            problem_text=problem_text,
+            standard_answer='',
+            language=language,
+            source='custom'
+        )
+        practice_problem_id = pp.id
+        session['current_practice_problem_id'] = pp.id
+    except Exception as db_err:
+        print(f"[DB] 持久化自主出题失败: {db_err}")
 
     # 先存储题目（标准答案稍后更新）
     redis_client.setex(
@@ -649,6 +720,7 @@ def set_custom_problem():
             "standard_answer": "",
             "difficulty": "自主出题",
             "topics": topics,
+            "practice_problem_id": practice_problem_id,
             "timestamp": time.time()
         })
     )
@@ -691,6 +763,13 @@ def set_custom_problem():
         for content_piece in llm._call(answer_prompt):
             standard_answer += content_piece
 
+        # 更新 MySQL 中的标准答案
+        if practice_problem_id:
+            try:
+                update_practice_problem_answer(practice_problem_id, standard_answer)
+            except Exception as db_err:
+                print(f"[DB] 自主出题更新标准答案失败: {db_err}")
+
         redis_client.setex(
             problem_key,
             3600,
@@ -700,6 +779,7 @@ def set_custom_problem():
                 "standard_answer_language": language,
                 "difficulty": "自主出题",
                 "topics": topics,
+                "practice_problem_id": practice_problem_id,
                 "timestamp": time.time()
             })
         )
@@ -783,7 +863,24 @@ def submit_code():
                 from flask import current_app
                 student_id_number = session.get('student_id_number', 'anonymous')
                 topic_str = ', '.join(topics) if topics else ''
-                print(f"[DB] 准备保存答题记录: student={student_id_number}, topic={topic_str}, correct={is_correct}")
+                practice_problem_id = problem_info.get('practice_problem_id') or session.get('current_practice_problem_id')
+                print(f"[DB] 准备保存答题记录: student={student_id_number}, topic={topic_str}, correct={is_correct}, problem_id={practice_problem_id}")
+
+                # 保存到 CodeSubmission（新表，按题目追踪每次提交）
+                if practice_problem_id:
+                    try:
+                        save_code_submission(
+                            problem_id=practice_problem_id,
+                            student_id=student_id_number,
+                            submitted_code=user_code,
+                            diagnosis_result=full_response,
+                            is_correct=is_correct
+                        )
+                        print(f"[DB] CodeSubmission 保存成功, problem_id={practice_problem_id}")
+                    except Exception as sub_err:
+                        print(f"[DB] CodeSubmission 保存失败: {sub_err}")
+
+                # 保存到 AnswerRecord（兼容旧表）
                 save_answer_record(
                     student_id=student_id_number,
                     session_id=session_id,
@@ -793,7 +890,8 @@ def submit_code():
                     submitted_code=user_code,
                     diagnosis_result=full_response,
                     is_correct=is_correct,
-                    language=session.get('xiaohang_language', 'C')
+                    language=session.get('xiaohang_language', 'C'),
+                    practice_problem_id=practice_problem_id
                 )
                 print(f"[DB] 答题记录保存成功")
             except Exception as db_err:
@@ -2614,115 +2712,37 @@ def get_hint():
             lang_code_block = 'c' if language == 'C' else 'python'
             level_descriptions = {
                 1: """**Level 1 - 代码诊断**
-你需要从以下四个维度对学生代码进行全面诊断，找出所有存在的问题，并用提问的方式引导学生自己发现错误。
+从四个维度全面诊断学生代码，用提问引导学生自己发现错误。
 
-**划分原则：按"错误在什么阶段被发现"进行分类。**
-- 编译阶段报错 → 语法错误
-- 编译通过但运行时崩溃/异常终止 → 运行时错误
-- 程序正常运行不崩溃但输出结果不正确 → 逻辑错误
-- 代码写法合法但含义与程序员意图不符（逻辑错误的深层根因） → 语义错误
+**分类原则：按错误被发现的阶段分类。**
 
-**诊断维度：**
+**1. 语法错误 (Syntax Error)：** 编译阶段直接报错，程序无法生成可执行文件。
+检查：括号不匹配、缺分号(C)/冒号(Python)、关键字拼写错误、引号不闭合、非法变量名、缩进错误(Python)等。
+⚠️ 能编译通过的不算语法错误（如 `scanf` 缺 `&` → 语义错误，`if(a=1)` → 语义错误，Off-by-one → 逻辑错误）。
 
-**1. 语法错误 (Syntax Error)：**
-判定标准：编译器/解释器在编译（解析）阶段直接报错，程序根本无法生成可执行文件或无法开始运行。
-典型特征：违反了语言的语法规则，编译器会给出明确的错误信息和行号。
-检查要点：
-- 括号/花括号/方括号不匹配：如 `if (x > 0 {` 缺少右圆括号
-- 缺少必要的分号（C）或冒号（Python）：如 `int a = 5` 末尾缺少分号
-- 关键字拼写错误：如 `retrun 0;`、`whlie(1)`
-- 字符串/字符引号不闭合：如 `printf("hello);`
-- 非法的变量声明：如 C语言中 `int 2var = 5;`（变量名以数字开头）
-- 缩进错误（Python）：如 `def foo():\nprint("hi")` 缺少缩进
-- 非法的表达式结构：如 `for(;;` 缺少右括号
-- 类型声明语法错误：如 `int[] a;`（C语言中应为 `int a[];`）
+**2. 运行时错误 (Runtime Error)：** 编译通过但运行时崩溃或异常终止。
+检查：空指针/野指针解引用、数组越界、除以零、栈溢出(无终止递归)、malloc返回NULL未检查、Use-After-Free、Double-Free等。
+⚠️ 未崩溃但结果错误 → 逻辑错误；根因是语义误解的（如 `scanf` 缺 `&`）→ 归语义错误。
 
-**注意：以下情况不属于语法错误（因为编译器不会报错）：**
-- `scanf("%d", T)` 缺少 `&` → 编译可通过（可能有警告），属于语义错误
-- `if (a = 1)` 用赋值代替比较 → C语言中语法合法，属于语义错误
-- `for(i=0; i<=n; i++)` 多循环一次 → 语法合法，属于逻辑错误
+**3. 逻辑错误 (Logic Error)：** 程序正常运行不崩溃，但输出结果与题目要求不一致。
+检查：循环边界Off-by-one、条件判断写反、变量初始化位置不对、计数器未更新、过早return、算法与题意不匹配、边界条件遗漏、状态更新顺序错误等。
+⚠️ 若同时涉及语言特性误解，应在逻辑错误和语义错误两个维度分别指出。
 
-**2. 运行时错误 (Runtime Error)：**
-判定标准：代码能通过编译，但在运行过程中程序崩溃、异常终止或产生未定义行为，操作系统或运行时环境会报错（如段错误、浮点异常等）。
-典型特征：程序在某些输入下直接崩溃退出，而非输出错误结果。
-检查要点：
-- 空指针/野指针解引用：如 `int *p = NULL; *p = 5;` 导致段错误(Segmentation Fault)
-- 数组越界访问：如 `int a[5]; a[10] = 1;` 访问非法内存
-- 除以零：如 `int result = x / 0;` 导致浮点异常(Floating Point Exception)
-- 栈溢出：如无终止条件的递归 `void f() { f(); }` 导致 Stack Overflow
-- 内存分配失败后未检查：如 `malloc` 返回 NULL 后直接使用
-- 释放后使用(Use After Free)：如 `free(p); *p = 1;`
-- 双重释放(Double Free)：如对同一指针调用两次 `free`
-- 格式化字符串与参数不匹配导致崩溃：如 `printf("%s", 123);`（将整数当字符串指针）
-
-**注意：以下情况不属于运行时错误：**
-- 程序没有崩溃但输出了错误结果 → 属于逻辑错误
-- `scanf("%d", T)` 缺少 `&` → 虽然可能导致崩溃，但根因是语义错误（误解了scanf的参数要求），应归为语义错误
-
-**3. 逻辑错误 (Logic Error)：**
-判定标准：代码能编译、能运行、不崩溃，但程序的输出结果与题目要求不一致。程序"做了错误的事情"但自己不知道。
-典型特征：程序正常退出，但答案不对；编译器和运行时都不会报任何错误。
-检查要点：
-- 循环边界错误(Off-by-one)：如 `for(i=0; i<=n; i++)` 多循环了一次，应为 `i<n`
-- 条件判断写反：如该用 `>` 写成了 `<`，或 `&&` 写成了 `||`
-- 变量初始化位置不对：如累加器 `sum=0` 放在循环内部导致每次重置
-- 累加器/计数器未正确更新：如忘记 `count++` 或放错了位置
-- 过早返回：如在循环内 `return` 导致只检查了第一个元素
-- 算法思路与题目要求不匹配：如题目要求逆序输出但代码正序输出
-- 边界条件遗漏：如未处理空输入、单元素、最大值等特殊情况
-- 状态更新顺序错误：如先修改了 capacity 再 realloc，失败时状态不一致
-- 重复操作：如函数内部已打印了结果，调用处又打印一次
-
-**注意：逻辑错误关注的是"结果不对"，而非"写法不对"。如果一个错误既导致结果不对，又涉及对语言特性的误解，应同时在逻辑错误和语义错误中指出。**
-
-**4. 语义错误 (Semantic Error)：**
-判定标准：代码语法合法、能编译通过，但代码实际表达的含义与程序员的意图不一致。程序员以为代码做的是A，实际做的是B。这类错误往往是逻辑错误的深层根因。
-典型特征：代码"看起来对"但"意思不对"，通常源于对语言特性、运算符、API的误解。
-检查要点：
-- 赋值与比较混淆：如 `if (a = 1)` 本意是比较，实际是赋值（C语言中合法但含义完全不同）
-- 取地址符遗漏：如 `scanf("%d", T)` 本意是读入T的值，实际传递的是T的值而非地址
-- 运算符优先级误解：如 `a & b == c` 本意是 `(a & b) == c`，实际是 `a & (b == c)`
-- 变量作用域误解：如以为修改了全局变量，实际修改的是同名局部变量
-- 返回值含义误用：如用 `-1` 表示"栈为空"，但 `-1` 也可能是栈中的有效元素值
-- 浅拷贝与深拷贝混淆：如 `b = a` 以为复制了数组，实际只复制了指针
-- 类型隐式转换误解：如 `int a = 3/2;` 以为结果是1.5，实际是1（整数除法）
-- 指针与数组混淆：如 `sizeof(ptr)` 以为得到数组长度，实际得到指针大小
-- 字符串操作误解：如 `strcmp` 返回0表示相等，但学生以为返回0表示不等
-
-**语义错误与逻辑错误的区别：**
-- 逻辑错误：算法步骤/流程设计有误（"做错了事"）
-- 语义错误：对语言特性理解有误导致写出的代码含义与意图不符（"说错了话"）
-- 一个问题可能同时涉及两者：语义错误是根因，逻辑错误是表现。此时两个维度都应指出。
+**4. 语义错误 (Semantic Error)：** 代码语法合法但实际含义与程序员意图不符，常是逻辑错误的深层根因。
+检查：赋值与比较混淆(`if(a=1)`)、取地址符遗漏(`scanf`缺`&`)、运算符优先级误解、变量作用域误解、返回值含义误用、浅拷贝/深拷贝混淆、类型隐式转换误解、指针与数组混淆、字符串API误解(`strcmp`返回值)等。
 
 **输出要求：**
-- 对每个维度，如果存在问题则指出，如果没有问题则标记为"✅ 未发现问题"
-- 对于发现的问题，不要直接给出修正代码，而是用提问的方式引导学生思考
-- 指出问题时，必须明确说明是第几行（或第几行到第几行）有问题，或者哪个函数有问题
-- 分类时严格遵循上述判定标准，不要把能编译通过的问题归为语法错误
-- 如果一个问题涉及多个维度（如语义错误导致了逻辑错误），在各相关维度中分别说明，并注明关联关系
-- 最后给出1-2个引导性提问帮助学生改进（格式为"提问 1：..."、"提问 2：..."，禁止使用"苏格拉底式提问"这个词）
+- 每个维度：有问题则标注行号并用提问引导思考，无问题则标记"✅ 未发现问题"
+- 严禁直接给出修正代码；分类严格遵循上述判定标准
+- 跨维度问题在各相关维度分别说明并注明关联
+- 最后给出1-2个引导性提问（格式"提问 1：..."），禁止使用"苏格拉底式提问"一词
 
-**【极其重要 - 必须遵守】在诊断报告的最末尾，你必须额外输出一个JSON错误定位块，用于前端在代码编辑器中高亮标记错误行。格式严格如下：**
+**【必须遵守】在诊断报告最末尾输出JSON错误定位块（用于前端高亮）：**
 
 ```diagnosis-markers
-[
-  {"type": "syntax", "startLine": 行号, "endLine": 行号, "message": "错误描述"},
-  {"type": "runtime", "startLine": 行号, "endLine": 行号, "message": "错误描述"},
-  {"type": "logic", "startLine": 起始行号, "endLine": 结束行号, "message": "错误描述"},
-  {"type": "semantic", "startLine": 行号, "endLine": 行号, "message": "错误描述"}
-]
+[{"type": "syntax|runtime|logic|semantic", "startLine": 行号, "endLine": 行号, "message": "错误描述"}]
 ```
-
-JSON规则：
-- type 只能是: syntax, runtime, logic, semantic 四种之一
-- startLine 和 endLine 是学生代码中的行号（从1开始计数）
-- 如果错误只涉及一行，startLine 和 endLine 相同
-- 如果错误涉及一个范围（如整个函数），startLine 是起始行，endLine 是结束行
-- 如果某个维度没有错误，不需要在JSON中包含该类型的条目
-- 如果所有维度都没有错误，输出空数组 `[]`
-- 同一行代码如果涉及多个维度的错误，应在JSON中生成多条记录（type不同）
-- 这个JSON块必须是你输出的最后一部分内容，放在思考问题之后
-- 不要省略这个JSON块！即使没有错误也要输出 `[]`
+type仅限syntax/runtime/logic/semantic；行号从1开始；单行时startLine=endLine；无错误输出`[]`；同一行多种错误生成多条记录；此块必须是最后输出，不可省略。
 """,
                 2: """**Level 2 - 反例提示**
 你需要构造一个具体的反例，让学生看到问题。
@@ -2863,6 +2883,140 @@ JSON规则：
         except Exception as e:
             yield f"错误: {str(e)}"
     
+    return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
+
+
+@xiaohang_enhanced_bp.route('/save_diagnosis', methods=['POST'])
+def save_diagnosis():
+    """保存并行诊断的合并结果到 Redis（供后续 Level 2/3 使用）"""
+    session_id = session.get('xiaohang_session_id')
+    if not session_id:
+        return jsonify({"error": "会话未初始化"}), 400
+
+    data = request.json
+    diagnosis_text = data.get('diagnosis', '')
+
+    redis_client = get_redis_client()
+    # 保存到诊断缓存
+    diagnosis_key = f"xiaohang_diagnosis:{session_id}"
+    redis_client.setex(diagnosis_key, 3600, json.dumps({
+        "diagnosis": diagnosis_text,
+        "timestamp": time.time()
+    }))
+    # 保存到提示历史
+    hint_history_key = f"xiaohang_hint_history:{session_id}"
+    redis_client.rpush(hint_history_key, json.dumps({
+        "level": 1,
+        "content": diagnosis_text,
+        "timestamp": time.time()
+    }))
+    redis_client.expire(hint_history_key, 3600)
+
+    return jsonify({"status": "ok"})
+
+
+@xiaohang_enhanced_bp.route('/diagnose_dimension', methods=['POST'])
+def diagnose_dimension():
+    """单维度代码诊断 - 支持前端并行调用四个维度"""
+    session_id = session.get('xiaohang_session_id')
+    if not session_id:
+        def error_response():
+            yield "错误: 会话未初始化"
+        return Response(stream_with_context(error_response()), mimetype='text/event-stream')
+
+    data = request.json
+    user_code = data.get('code', '')
+    dimension = data.get('dimension', '')  # syntax / runtime / logic / semantic
+
+    DIMENSION_CONFIG = {
+        'syntax': {
+            'index': '1️⃣',
+            'name': '语法错误 (Syntax Error)',
+            'criteria': '编译阶段直接报错，程序无法生成可执行文件',
+            'rule': '编译阶段直接报错，程序无法生成可执行文件。检查：括号不匹配、缺分号(C)/冒号(Python)、关键字拼写错误、引号不闭合、非法变量名、缩进错误(Python)等。⚠️ 能编译通过的不算语法错误。',
+        },
+        'runtime': {
+            'index': '2️⃣',
+            'name': '运行时错误 (Runtime Error)',
+            'criteria': '编译通过，但运行时程序崩溃或异常终止',
+            'rule': '编译通过但运行时崩溃或异常终止。检查：空指针/野指针解引用、数组越界、除以零、栈溢出、malloc返回NULL未检查、Use-After-Free、Double-Free等。⚠️ 未崩溃但结果错误属于逻辑错误。',
+        },
+        'logic': {
+            'index': '3️⃣',
+            'name': '逻辑错误 (Logic Error)',
+            'criteria': '程序正常运行不崩溃，但输出结果与题目要求不一致',
+            'rule': '程序正常运行不崩溃，但输出结果与题目要求不一致。检查：循环边界Off-by-one、条件判断写反、变量初始化位置不对、计数器未更新、过早return、算法与题意不匹配、边界条件遗漏等。',
+        },
+        'semantic': {
+            'index': '4️⃣',
+            'name': '语义错误 (Semantic Error)',
+            'criteria': '代码写法合法，但实际含义与程序员意图不符',
+            'rule': '代码语法合法但实际含义与程序员意图不符，常是逻辑错误的深层根因。检查：赋值与比较混淆、取地址符遗漏、运算符优先级误解、变量作用域误解、返回值含义误用、浅拷贝/深拷贝混淆、类型隐式转换误解等。',
+        },
+    }
+
+    if dimension not in DIMENSION_CONFIG:
+        def error_response():
+            yield f"错误: 无效的维度参数 '{dimension}'"
+        return Response(stream_with_context(error_response()), mimetype='text/event-stream')
+
+    redis_client = get_redis_client()
+    problem_key = f"xiaohang_problem:{session_id}"
+    problem_data = redis_client.get(problem_key)
+
+    if not problem_data:
+        def error_response():
+            yield "错误: 未找到当前题目，请先生成题目"
+        return Response(stream_with_context(error_response()), mimetype='text/event-stream')
+
+    problem_info = json.loads(problem_data.decode('utf-8'))
+    current_problem = problem_info['problem']
+    standard_answer = problem_info.get('standard_answer', '')
+    topics = problem_info.get('topics', [])
+
+    cfg = DIMENSION_CONFIG[dimension]
+
+    def generate_response():
+        try:
+            language = session.get('xiaohang_language', 'C')
+            lang_code_block = 'c' if language == 'C' else 'python'
+
+            prompt = f"""你是数据结构与算法课程的助教。请**仅**从「{cfg['name']}」这一个维度诊断学生代码。
+
+**判定标准：** {cfg['rule']}
+
+【题目】：
+{current_problem}
+
+【知识点】：{', '.join(topics)}
+
+【学生代码】：
+```{lang_code_block}
+{user_code}
+```
+
+【标准答案（内部参考，绝对不要展示）】：
+{standard_answer if standard_answer else '暂无'}
+
+**输出要求：**
+1. 如果存在此维度的问题，标注行号并用提问引导学生思考，严禁直接给出修正代码
+2. 如果没有问题，输出"✅ 未发现问题"
+3. 在最末尾输出该维度的JSON标记（不可省略）：
+
+```diagnosis-markers
+[{{"type": "{dimension}", "startLine": 行号, "endLine": 行号, "message": "错误描述"}}]
+```
+无错误时输出 `[]`。
+
+请直接输出诊断内容，不要输出标题："""
+
+            llm = get_llm(session.get('xiaohang_model', 'xhang'))
+            for content_piece in llm._call(prompt):
+                yield content_piece
+
+        except Exception as e:
+            yield f"错误: {str(e)}"
+
     return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
 
 
@@ -3245,3 +3399,139 @@ def submit_code_homework():
         "all_passed": all_passed,
         "results": results
     })
+
+
+# ====================== 练习历史 & 数据持久化 API ======================
+
+@xiaohang_enhanced_bp.route('/practice_history', methods=['GET'])
+def practice_history():
+    """查询当前学生的练习题目历史（按知识点筛选）"""
+    student_id = session.get('student_id_number', 'anonymous')
+    topic = request.args.get('topic', None)
+    status = request.args.get('status', None)
+    page = request.args.get('page', 1, type=int)
+    per_page = request.args.get('per_page', 20, type=int)
+
+    result = get_practice_history(student_id, topic=topic, status=status,
+                                  page=page, per_page=per_page)
+    return jsonify(result)
+
+
+@xiaohang_enhanced_bp.route('/problem_detail/<int:problem_id>', methods=['GET'])
+def problem_detail(problem_id):
+    """获取某道题的详细信息 + 所有提交记录"""
+    student_id = session.get('student_id_number', 'anonymous')
+    detail = get_practice_problem_detail(problem_id, student_id=student_id)
+    if not detail:
+        return jsonify({"error": "题目不存在或无权查看"}), 404
+    return jsonify(detail)
+
+
+@xiaohang_enhanced_bp.route('/resume_problem/<int:problem_id>', methods=['POST'])
+def resume_problem(problem_id):
+    """恢复一道之前未完成的题目到当前会话"""
+    student_id = session.get('student_id_number', 'anonymous')
+    from models import Student
+    student = Student.query.filter_by(student_id=student_id).first()
+    if not student:
+        return jsonify({"error": "学生不存在"}), 404
+
+    problem = PracticeProblem.query.get(problem_id)
+    if not problem or problem.student_db_id != student.id:
+        return jsonify({"error": "题目不存在或无权操作"}), 404
+
+    # 创建新的会话（与 init_session 保持一致）
+    session_id = str(uuid.uuid4())
+    session['xiaohang_session_id'] = session_id
+    topics = [t.strip() for t in problem.topic.split(',') if t.strip()]
+    session['xiaohang_topics'] = topics
+    session['xiaohang_difficulty'] = problem.difficulty
+    session['xiaohang_language'] = problem.language
+    session['xiaohang_correct_count'] = 0
+    session['xiaohang_model'] = session.get('xiaohang_model', 'loopcoder400b')
+    session['current_practice_problem_id'] = problem.id
+
+    # 将题目数据写入 Redis 供辅导模块使用
+    redis_client = get_redis_client()
+    problem_key = f"xiaohang_problem:{session_id}"
+
+    # 尝试从本地题库恢复四大模块内容（思路/框架/伪代码/核心语句）
+    modules = {}
+    if problem.source == 'local_problem_bank' and problem.local_problem_id:
+        try:
+            bank_items = load_local_problem_bank()
+            for item in bank_items:
+                if str(item.get('id', '')) == str(problem.local_problem_id):
+                    modules = item.get('modules', {})
+                    break
+        except Exception as e:
+            print(f"[resume] 恢复本地题库模块失败: {e}")
+
+    problem_info = {
+        "problem": problem.problem_text,
+        "standard_answer": problem.standard_answer or "",
+        "standard_answer_language": problem.language,
+        "difficulty": problem.difficulty,
+        "topics": topics,
+        "modules": modules,
+        "source": problem.source,
+        "practice_problem_id": problem.id,
+        "timestamp": time.time()
+    }
+    redis_client.setex(problem_key, 3600, json.dumps(problem_info, ensure_ascii=False))
+
+    # 将已有的模块内容预热到 Redis 缓存，避免重复调用大模型
+    if modules:
+        prime_guidance_outputs_from_problem(session_id, problem_info)
+
+    # 获取最近一次提交的代码（方便前端恢复编辑器内容）
+    from models import CodeSubmission
+    last_submission = CodeSubmission.query.filter_by(problem_id=problem_id)\
+        .order_by(CodeSubmission.created_at.desc()).first()
+    last_code = last_submission.submitted_code if last_submission else ''
+
+    available_modules = [k for k, v in modules.items() if v] if modules else []
+    return jsonify({
+        "message": "题目恢复成功",
+        "session_id": session_id,
+        "problem_id": problem.id,
+        "problem_text": problem.problem_text,
+        "topics": topics,
+        "difficulty": problem.difficulty,
+        "language": problem.language,
+        "status": problem.status,
+        "attempt_count": problem.attempt_count,
+        "correct_count": problem.correct_count,
+        "last_code": last_code,
+        "has_modules": bool(modules),
+        "available_modules": available_modules
+    })
+
+
+@xiaohang_enhanced_bp.route('/topic_stats', methods=['GET'])
+def topic_stats():
+    """获取当前学生各知识点的练习统计"""
+    student_id = session.get('student_id_number', 'anonymous')
+    stats = get_topic_practice_stats(student_id)
+    return jsonify({"stats": stats})
+
+
+@xiaohang_enhanced_bp.route('/abandon_problem/<int:problem_id>', methods=['POST'])
+def abandon_problem(problem_id):
+    """将一道题目标记为放弃"""
+    student_id = session.get('student_id_number', 'anonymous')
+    from models import Student
+    student = Student.query.filter_by(student_id=student_id).first()
+    if not student:
+        return jsonify({"error": "学生不存在"}), 404
+
+    problem = PracticeProblem.query.get(problem_id)
+    if not problem or problem.student_db_id != student.id:
+        return jsonify({"error": "题目不存在或无权操作"}), 404
+
+    if problem.status != 'solved':
+        problem.status = 'abandoned'
+        problem.updated_at = datetime.utcnow()
+        db.session.commit()
+
+    return jsonify({"message": "已标记为放弃", "problem_id": problem_id})

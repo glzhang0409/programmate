@@ -4,7 +4,7 @@ from flask_cors import CORS
 from config import OllamaLLM, XiaohangLLM, get_system_prompts, get_system_base_prompt, question_generation_prompts, exam_generation_prompt
 from config_programming_assistant import get_programming_assistant_base_prompt, get_programming_assistant_prompts
 from flask_session import Session
-from models import db, Student, AnswerRecord, KnowledgeMastery, get_or_create_student
+from models import db, Student, AnswerRecord, KnowledgeMastery, PracticeProblem, CodeSubmission, get_or_create_student
 import jwt as pyjwt
 import redis
 import time

@@ -79,6 +79,45 @@ const AVATAR_FOLLOWUP_MODULES = ['思路', '框架', '伪代码', '核心语句'
 
 // 当前登录学生信息
 let currentStudentInfo = null;
+let currentEvaluationMode = 'ai';
+let currentProblemMeta = { has_test_cases: false, test_case_count: 0, evaluation_mode: 'ai' };
+
+function updateEvaluationModeControl(meta = {}) {
+    currentProblemMeta = {
+        ...currentProblemMeta,
+        ...meta
+    };
+    const select = document.getElementById('evaluation-mode-select');
+    if (!select) return;
+
+    const testcaseOption = select.querySelector('option[value="testcase"]');
+    const hasTestCases = !!currentProblemMeta.has_test_cases;
+    if (testcaseOption) {
+        testcaseOption.disabled = !hasTestCases;
+        testcaseOption.textContent = hasTestCases
+            ? `测试点评测${currentProblemMeta.test_case_count ? ` (${currentProblemMeta.test_case_count})` : ''}`
+            : '测试点评测（暂不可用）';
+    }
+
+    const preferredMode = hasTestCases
+        ? (currentProblemMeta.evaluation_mode || 'testcase')
+        : 'ai';
+    currentEvaluationMode = preferredMode === 'testcase' && hasTestCases ? 'testcase' : 'ai';
+    select.value = currentEvaluationMode;
+}
+
+async function refreshEvaluationModeFromSession() {
+    try {
+        const resp = await fetch(`${API_PREFIX}/xiaohang/get_session_status`, {
+            credentials: 'include'
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        updateEvaluationModeControl(data);
+    } catch (err) {
+        console.warn('刷新评测方式失败:', err);
+    }
+}
 
 /**
  * 从 URL 中提取 cgtoken 并发送给后端验证，自动识别学生身份
@@ -115,6 +154,13 @@ document.addEventListener('DOMContentLoaded', function() {
     verifyCgToken();
 
     const backHomeBtn = document.getElementById('back-home-btn');
+    const evaluationModeSelect = document.getElementById('evaluation-mode-select');
+    if (evaluationModeSelect) {
+        evaluationModeSelect.addEventListener('change', (e) => {
+            currentEvaluationMode = e.target.value;
+        });
+        updateEvaluationModeControl();
+    }
     if (backHomeBtn) {
         const urlParams = new URLSearchParams(window.location.search);
         const cgtoken = urlParams.get('cgtoken');
@@ -1093,6 +1139,7 @@ async function selectKnowledge(point, btn) {
 function enterPracticePage() {
     document.getElementById('selection-page').classList.add('hidden');
     document.getElementById('practice-page').classList.add('active');
+    updateEvaluationModeControl({ evaluation_mode: 'ai', has_test_cases: false, test_case_count: 0 });
     
     // 恢复难度选择器为知识点模式
     restoreKnowledgeDifficultySelector();
@@ -1287,6 +1334,7 @@ async function generateProblem() {
         
         problemContent = fullText;
         highlightCode(display);
+        await refreshEvaluationModeFromSession();
         // 题目生成完成，启动后台自动预生成链
         triggerBackgroundChain();
         
@@ -3324,6 +3372,9 @@ async function submitCode() {
     if (homeworkMode) {
         return submitCodeHomework();
     }
+    if (currentEvaluationMode === 'testcase') {
+        return submitCodeByTestcases();
+    }
     
     const code = getEditorCode().trim();
     if (!code || code === getDefaultCode('c').trim() || code === getDefaultCode('python').trim()) {
@@ -3374,6 +3425,43 @@ async function submitCode() {
         // 更新右侧按钮状态
         updateRightButtonsAfterSubmit();
         
+    } catch (error) {
+        console.error('Error:', error);
+        display.innerHTML = '<p style="color: #e74c3c; text-align: center;">提交失败，请重试</p>';
+    }
+}
+
+async function submitCodeByTestcases() {
+    const code = getEditorCode().trim();
+    if (!code || code === getDefaultCode('c').trim() || code === getDefaultCode('python').trim()) {
+        alert('请先编写代码！');
+        return;
+    }
+
+    const display = document.getElementById('right-content-display');
+    display.innerHTML = '<p class="loading">正在进行测试点评测...</p>';
+    document.querySelectorAll('.right-toolbar-left .toolbar-btn').forEach(btn => {
+        btn.classList.remove('active');
+    });
+
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/submit_code_testcase`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ code })
+        });
+
+        const result = await response.json();
+        if (!response.ok || result.result === 'error') {
+            display.innerHTML = `<p style="color: #e74c3c; text-align: center;">${result.message || '测试点评测失败'}</p>`;
+            return;
+        }
+
+        display.innerHTML = renderHomeworkResult(result);
+        codeIsCorrect = !!result.all_passed;
+        if (codeIsCorrect) checkAndUpdateDifficulty('✅ 正确');
+        updateRightButtonsAfterSubmit();
     } catch (error) {
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c; text-align: center;">提交失败，请重试</p>';
@@ -6724,6 +6812,7 @@ async function confirmCustomProblem() {
         problemContent = text;
         display.innerHTML = renderMarkdown(text);
         highlightCode(display);
+        await refreshEvaluationModeFromSession();
 
         // 重置预生成状态和后台缓存，并启动后台自动预生成链
         pregenerateStarted = false;
@@ -6976,6 +7065,11 @@ async function resumePracticeProblem(problemId) {
         sessionId = data.session_id;
         selectedTopic = data.topics[0] || '';
         currentDifficulty = data.difficulty;
+        updateEvaluationModeControl({
+            evaluation_mode: data.evaluation_mode || 'ai',
+            has_test_cases: !!data.has_test_cases,
+            test_case_count: data.test_case_count || 0
+        });
 
         // === 3. 进入练习页面，与 enterPracticePage 一致 ===
         document.getElementById('selection-page').classList.add('hidden');

@@ -83,7 +83,10 @@
                     <input id="api-key" placeholder="API Key">
                     <input id="model-name" placeholder="Model">
                     <input id="admin-password" placeholder="新密码（可选，不改就保留原值）">
-                    <button id="save-settings-btn" class="success">保存配置</button>
+                    <div class="row">
+                        <button id="save-settings-btn" class="success">保存配置</button>
+                        <button id="test-settings-btn" class="secondary">测试模型连接</button>
+                    </div>
                     <div id="settings-status" class="status"></div>
                 </div>
 
@@ -114,6 +117,7 @@
                             <button id="knowledge-generate-btn" class="warn">生成单题</button>
                         </div>
                         <button id="knowledge-batch-btn">批量补生成</button>
+                        <button id="knowledge-testcase-batch-btn" class="secondary">批量补测试点</button>
                     </div>
 
                     <div id="homework-controls" class="stack hidden">
@@ -185,6 +189,13 @@
                 <div class="full stack">
                     <label>标准答案</label>
                     <textarea id="field-answer"></textarea>
+                </div>
+                <div class="full stack">
+                    <div class="topbar" style="margin-bottom:0;">
+                        <label>测试点 JSON</label>
+                        <button id="generate-testcases-btn" class="secondary" style="width:auto;">为当前题生成测试点</button>
+                    </div>
+                    <textarea id="field-testcases" placeholder='[{"input":"1 2","output":"3"}]'></textarea>
                 </div>
                 <div class="stack">
                     <label>思路</label>

@@ -11,6 +11,7 @@
 from flask import Blueprint, request, jsonify, Response, stream_with_context, session
 from config import XiaohangLLM, get_system_base_prompt, get_system_prompts, get_llm
 from models import (save_answer_record, save_practice_problem, update_practice_problem_answer,
+                     update_practice_problem_assets,
                      save_code_submission, get_practice_history, get_practice_problem_detail,
                      get_topic_practice_stats, PracticeProblem, db)
 import json
@@ -54,6 +55,8 @@ HOMEWORK_BANK_CACHE = {
     "by_key": {}
 }
 
+DEFAULT_KNOWLEDGE_TESTCASE_COUNT = 6
+
 # 模块依赖关系定义
 GUIDANCE_DEPENDENCIES = {
     '思路': [],                          # 思路无依赖，直接基于标准答案
@@ -61,6 +64,123 @@ GUIDANCE_DEPENDENCIES = {
     '伪代码': ['思路', '框架'],            # 伪代码依赖思路和框架（智能审题+代码框架）
     '核心语句': ['思路', '框架', '伪代码']  # 核心语句依赖所有前置模块
 }
+
+
+def normalize_test_cases(test_cases):
+    normalized = []
+    for idx, case in enumerate(test_cases or [], start=1):
+        if not isinstance(case, dict):
+            continue
+        input_data = case.get('input', '')
+        output_data = case.get('output', case.get('expected_output', ''))
+        if input_data is None or output_data is None:
+            continue
+        normalized.append({
+            'index': case.get('index', idx),
+            'input': str(input_data),
+            'output': str(output_data),
+            'description': case.get('description', '')
+        })
+    return normalized
+
+
+def resolve_problem_evaluation_mode(problem_info):
+    test_cases = normalize_test_cases(problem_info.get('test_cases', []))
+    configured = (problem_info.get('evaluation_mode') or '').strip().lower()
+    if configured in ('ai', 'testcase'):
+        return configured
+    return 'testcase' if test_cases else 'ai'
+
+
+def sync_problem_test_cases(redis_client, problem_key, problem_info):
+    normalized = normalize_test_cases(problem_info.get('test_cases', []))
+    problem_info['test_cases'] = normalized
+    problem_info['evaluation_mode'] = 'testcase' if normalized else 'ai'
+    redis_client.setex(problem_key, 3600, json.dumps(problem_info, ensure_ascii=False))
+    return normalized
+
+
+def generate_problem_test_cases(problem_text, count=DEFAULT_KNOWLEDGE_TESTCASE_COUNT):
+    return normalize_test_cases(generate_cases(problem_text, count=count))
+
+
+def ensure_problem_test_cases(problem_info, redis_client=None, problem_key=None, persist_db=False):
+    existing = normalize_test_cases(problem_info.get('test_cases', []))
+    if existing:
+        if redis_client and problem_key:
+            sync_problem_test_cases(redis_client, problem_key, problem_info)
+        return existing
+
+    problem_text = (problem_info.get('problem') or '').strip()
+    if not problem_text:
+        return []
+
+    generated = generate_problem_test_cases(problem_text)
+    problem_info['test_cases'] = generated
+    problem_info['evaluation_mode'] = 'testcase' if generated else 'ai'
+
+    if redis_client and problem_key:
+        sync_problem_test_cases(redis_client, problem_key, problem_info)
+
+    if persist_db and problem_info.get('practice_problem_id'):
+        try:
+            update_practice_problem_assets(
+                problem_info['practice_problem_id'],
+                evaluation_mode=problem_info['evaluation_mode'],
+                test_cases=generated
+            )
+        except Exception as db_err:
+            print(f"[DB] 更新测试点失败: {db_err}")
+
+    return generated
+
+
+def persist_submission_result(session_id, problem_info, user_code, diagnosis_result, is_correct):
+    try:
+        student_id_number = session.get('student_id_number', 'anonymous')
+        topics = problem_info.get('topics', [])
+        topic_str = ', '.join(topics) if topics else problem_info.get('topic', '')
+        practice_problem_id = problem_info.get('practice_problem_id') or session.get('current_practice_problem_id')
+        current_problem = problem_info.get('problem', '')
+
+        if practice_problem_id:
+            try:
+                save_code_submission(
+                    problem_id=practice_problem_id,
+                    student_id=student_id_number,
+                    submitted_code=user_code,
+                    diagnosis_result=diagnosis_result,
+                    is_correct=is_correct
+                )
+            except Exception as sub_err:
+                print(f"[DB] CodeSubmission 保存失败: {sub_err}")
+
+        save_answer_record(
+            student_id=student_id_number,
+            session_id=session_id,
+            topic=topic_str,
+            difficulty=session.get('xiaohang_difficulty', '简单'),
+            problem_text=current_problem,
+            submitted_code=user_code,
+            diagnosis_result=diagnosis_result,
+            is_correct=is_correct,
+            language=session.get('xiaohang_language', 'C'),
+            practice_problem_id=practice_problem_id
+        )
+    except Exception as db_err:
+        print(f"[DB] 保存答题记录失败: {db_err}")
+
+
+def update_session_difficulty_after_correct(is_correct):
+    if not is_correct:
+        return
+    current_difficulty = session.get('xiaohang_difficulty', '简单')
+    correct_count = session.get('xiaohang_correct_count', 0) + 1
+    session['xiaohang_correct_count'] = correct_count
+    if correct_count == 1 and current_difficulty == '简单':
+        session['xiaohang_difficulty'] = '中等'
+    elif correct_count == 2 and current_difficulty == '中等':
+        session['xiaohang_difficulty'] = '困难'
 
 
 def load_local_problem_bank():
@@ -494,6 +614,8 @@ def generate_problem():
             local_problem = choose_local_problem(topics, difficulty, language=language)
 
             if local_problem:
+                local_test_cases = normalize_test_cases(local_problem.get("test_cases", []))
+                evaluation_mode = (local_problem.get("evaluation_mode") or ('testcase' if local_test_cases else 'ai'))
                 problem_info = {
                     "problem": local_problem.get("problem", ""),
                     "standard_answer": local_problem.get("standard_answer", ""),
@@ -502,6 +624,8 @@ def generate_problem():
                     "topics": topics,
                     "topic": local_problem.get("topic", ""),
                     "modules": local_problem.get("modules", {}),
+                    "test_cases": local_test_cases,
+                    "evaluation_mode": evaluation_mode,
                     "local_problem_id": local_problem.get("id", ""),
                     "source": "local_problem_bank",
                     "timestamp": time.time()
@@ -516,6 +640,8 @@ def generate_problem():
                         problem_text=local_problem.get("problem", ""),
                         standard_answer=local_problem.get("standard_answer", ""),
                         language=language,
+                        evaluation_mode=evaluation_mode,
+                        test_cases=local_test_cases,
                         source='local_problem_bank',
                         local_problem_id=str(local_problem.get("id", ""))
                     )
@@ -599,6 +725,8 @@ def generate_problem():
                     "difficulty": difficulty,
                     "topics": topics,
                     "modules": {},
+                    "test_cases": [],
+                    "evaluation_mode": "ai",
                     "source": "llm_generated",
                     "practice_problem_id": practice_problem_id,
                     "timestamp": time.time()
@@ -642,11 +770,22 @@ def generate_problem():
                 standard_answer += content_piece
             
             # 更新 MySQL 中的标准答案
+            test_cases = []
+            try:
+                test_cases = generate_problem_test_cases(problem_text)
+            except Exception as tc_err:
+                print(f"[Testcase] 生成测试点失败: {tc_err}")
+
             if practice_problem_id:
                 try:
-                    update_practice_problem_answer(practice_problem_id, standard_answer)
+                    update_practice_problem_assets(
+                        practice_problem_id,
+                        standard_answer=standard_answer,
+                        evaluation_mode='testcase' if test_cases else 'ai',
+                        test_cases=test_cases
+                    )
                 except Exception as db_err:
-                    print(f"[DB] 更新标准答案失败: {db_err}")
+                    print(f"[DB] 更新题目资产失败: {db_err}")
 
             # 更新Redis中的标准答案
             redis_client.setex(
@@ -659,6 +798,8 @@ def generate_problem():
                     "difficulty": difficulty,
                     "topics": topics,
                     "modules": {},
+                    "test_cases": test_cases,
+                    "evaluation_mode": "testcase" if test_cases else "ai",
                     "source": "llm_generated",
                     "practice_problem_id": practice_problem_id,
                     "timestamp": time.time()
@@ -720,6 +861,8 @@ def set_custom_problem():
             "standard_answer": "",
             "difficulty": "自主出题",
             "topics": topics,
+            "test_cases": [],
+            "evaluation_mode": "ai",
             "practice_problem_id": practice_problem_id,
             "timestamp": time.time()
         })
@@ -764,11 +907,22 @@ def set_custom_problem():
             standard_answer += content_piece
 
         # 更新 MySQL 中的标准答案
+        test_cases = []
+        try:
+            test_cases = generate_problem_test_cases(problem_text)
+        except Exception as tc_err:
+            print(f"[自主出题] 测试点生成失败: {tc_err}")
+
         if practice_problem_id:
             try:
-                update_practice_problem_answer(practice_problem_id, standard_answer)
+                update_practice_problem_assets(
+                    practice_problem_id,
+                    standard_answer=standard_answer,
+                    evaluation_mode='testcase' if test_cases else 'ai',
+                    test_cases=test_cases
+                )
             except Exception as db_err:
-                print(f"[DB] 自主出题更新标准答案失败: {db_err}")
+                print(f"[DB] 自主出题更新题目资产失败: {db_err}")
 
         redis_client.setex(
             problem_key,
@@ -779,6 +933,8 @@ def set_custom_problem():
                 "standard_answer_language": language,
                 "difficulty": "自主出题",
                 "topics": topics,
+                "test_cases": test_cases,
+                "evaluation_mode": "testcase" if test_cases else "ai",
                 "practice_problem_id": practice_problem_id,
                 "timestamp": time.time()
             })
@@ -857,60 +1013,8 @@ def submit_code():
             
             # 判断是否正确
             is_correct = "✅ 正确" in full_response and "部分正确" not in full_response
-            
-            # 持久化答题记录到 MySQL
-            try:
-                from flask import current_app
-                student_id_number = session.get('student_id_number', 'anonymous')
-                topic_str = ', '.join(topics) if topics else ''
-                practice_problem_id = problem_info.get('practice_problem_id') or session.get('current_practice_problem_id')
-                print(f"[DB] 准备保存答题记录: student={student_id_number}, topic={topic_str}, correct={is_correct}, problem_id={practice_problem_id}")
-
-                # 保存到 CodeSubmission（新表，按题目追踪每次提交）
-                if practice_problem_id:
-                    try:
-                        save_code_submission(
-                            problem_id=practice_problem_id,
-                            student_id=student_id_number,
-                            submitted_code=user_code,
-                            diagnosis_result=full_response,
-                            is_correct=is_correct
-                        )
-                        print(f"[DB] CodeSubmission 保存成功, problem_id={practice_problem_id}")
-                    except Exception as sub_err:
-                        print(f"[DB] CodeSubmission 保存失败: {sub_err}")
-
-                # 保存到 AnswerRecord（兼容旧表）
-                save_answer_record(
-                    student_id=student_id_number,
-                    session_id=session_id,
-                    topic=topic_str,
-                    difficulty=session.get('xiaohang_difficulty', '简单'),
-                    problem_text=current_problem,
-                    submitted_code=user_code,
-                    diagnosis_result=full_response,
-                    is_correct=is_correct,
-                    language=session.get('xiaohang_language', 'C'),
-                    practice_problem_id=practice_problem_id
-                )
-                print(f"[DB] 答题记录保存成功")
-            except Exception as db_err:
-                import traceback
-                print(f"[DB] 保存答题记录失败: {db_err}")
-                traceback.print_exc()
-
-            # 获取当前难度和计数
-            current_difficulty = session.get('xiaohang_difficulty', '简单')
-            correct_count = session.get('xiaohang_correct_count', 0)
-            
-            if is_correct:
-                correct_count += 1
-                session['xiaohang_correct_count'] = correct_count
-                
-                if correct_count == 1 and current_difficulty == '简单':
-                    session['xiaohang_difficulty'] = '中等'
-                elif correct_count == 2 and current_difficulty == '中等':
-                    session['xiaohang_difficulty'] = '困难'
+            persist_submission_result(session_id, problem_info, user_code, full_response, is_correct)
+            update_session_difficulty_after_correct(is_correct)
             
         except Exception as e:
             yield f"错误: {str(e)}"
@@ -1173,6 +1277,119 @@ def get_guidance():
             yield f"错误: {str(e)}"
     
     return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
+
+
+@xiaohang_enhanced_bp.route('/submit_code_testcase', methods=['POST'])
+def submit_code_testcase():
+    """知识点题测试点评测"""
+    import shutil
+    import subprocess
+    import tempfile
+
+    session_id = session.get('xiaohang_session_id')
+    if not session_id:
+        return jsonify({"result": "error", "message": "会话未初始化，请先选择知识点并生成题目"}), 400
+
+    data = request.json or {}
+    user_code = (data.get('code') or '').strip()
+    if not user_code:
+        return jsonify({"result": "error", "message": "代码不能为空"}), 400
+
+    redis_client = get_redis_client()
+    problem_key = f"xiaohang_problem:{session_id}"
+    problem_data = redis_client.get(problem_key)
+    if not problem_data:
+        return jsonify({"result": "error", "message": "未找到当前题目，请先生成题目"}), 400
+
+    problem_info = json.loads(problem_data.decode('utf-8'))
+    test_cases = ensure_problem_test_cases(problem_info, redis_client=redis_client, problem_key=problem_key, persist_db=True)
+    if not test_cases:
+        return jsonify({"result": "error", "message": "当前题目暂无可用测试点，请切换到 AI 评测"}), 400
+
+    language = session.get('xiaohang_language', 'C')
+    results = []
+    passed = 0
+    total = len(test_cases)
+
+    tmp_dir = tempfile.mkdtemp(prefix='knowledge_tc_')
+    src_ext = '.c' if language == 'C' else '.py'
+    exe_name = 'solution.exe' if os.name == 'nt' else 'solution'
+    src_file = os.path.join(tmp_dir, f'solution{src_ext}')
+    exe_file = os.path.join(tmp_dir, exe_name)
+
+    try:
+        fixed_code = user_code
+        if language == 'C':
+            import re
+            fixed_code = re.sub(r'\bvoid\s+main\s*\(', 'int main(', fixed_code)
+
+        with open(src_file, 'w', encoding='utf-8') as f:
+            f.write(fixed_code)
+
+        if language == 'C':
+            compile_proc = subprocess.run(
+                ['gcc', src_file, '-o', exe_file, '-lm', '-w'],
+                capture_output=True, text=True, timeout=15
+            )
+            if compile_proc.returncode != 0:
+                results = [{'index': i + 1, 'passed': False, 'reason': '编译错误'} for i in range(total)]
+                diagnosis_result = f"测试点评测失败：编译错误，共 0/{total} 通过"
+                persist_submission_result(session_id, problem_info, user_code, diagnosis_result, False)
+                return jsonify({"passed": 0, "total": total, "all_passed": False, "results": results})
+        elif language != 'Python':
+            return jsonify({"result": "error", "message": f"不支持的语言: {language}"}), 400
+
+        for i, tc in enumerate(test_cases, start=1):
+            tc_input = tc.get('input', '')
+            tc_expected = str(tc.get('output', '')).strip()
+            try:
+                if language == 'C':
+                    run_proc = subprocess.run(
+                        [exe_file],
+                        input=tc_input,
+                        capture_output=True,
+                        text=True,
+                        timeout=10
+                    )
+                else:
+                    run_proc = subprocess.run(
+                        [sys.executable, src_file],
+                        input=tc_input,
+                        capture_output=True,
+                        text=True,
+                        timeout=10
+                    )
+
+                if run_proc.returncode != 0:
+                    results.append({'index': i, 'passed': False, 'reason': '运行时错误'})
+                    continue
+
+                actual_output = run_proc.stdout.strip()
+                if actual_output == tc_expected:
+                    passed += 1
+                    results.append({'index': i, 'passed': True})
+                else:
+                    results.append({'index': i, 'passed': False, 'reason': '答案错误'})
+            except subprocess.TimeoutExpired:
+                results.append({'index': i, 'passed': False, 'reason': '超时'})
+            except Exception as e:
+                print(f"[Testcase] 测试点{i}执行异常: {e}")
+                results.append({'index': i, 'passed': False, 'reason': '系统错误'})
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    all_passed = passed == total
+    diagnosis_result = f"测试点评测：通过 {passed}/{total} 个测试点"
+    persist_submission_result(session_id, problem_info, user_code, diagnosis_result, all_passed)
+    update_session_difficulty_after_correct(all_passed)
+
+    return jsonify({
+        "passed": passed,
+        "total": total,
+        "all_passed": all_passed,
+        "results": results,
+        "evaluation_mode": "testcase"
+    })
 
 
 @xiaohang_enhanced_bp.route('/pregenerate_all', methods=['POST'])
@@ -2380,13 +2597,20 @@ def get_session_status():
         "topics": session.get('xiaohang_topics', []),
         "difficulty": session.get('xiaohang_difficulty', '简单'),
         "problem": None,
-        "has_standard_answer": False
+        "has_standard_answer": False,
+        "evaluation_mode": "ai",
+        "has_test_cases": False,
+        "test_case_count": 0
     }
     
     if problem_data:
         problem_info = json.loads(problem_data.decode('utf-8'))
         result["problem"] = problem_info.get('problem', '')
         result["has_standard_answer"] = bool(problem_info.get('standard_answer'))
+        test_cases = normalize_test_cases(problem_info.get('test_cases', []))
+        result["has_test_cases"] = bool(test_cases)
+        result["test_case_count"] = len(test_cases)
+        result["evaluation_mode"] = resolve_problem_evaluation_mode(problem_info)
     
     return jsonify(result)
 
@@ -3457,15 +3681,23 @@ def resume_problem(problem_id):
 
     # 尝试从本地题库恢复四大模块内容（思路/框架/伪代码/核心语句）
     modules = {}
+    test_cases = []
+    evaluation_mode = 'ai'
     if problem.source == 'local_problem_bank' and problem.local_problem_id:
         try:
             bank_items = load_local_problem_bank()
             for item in bank_items:
                 if str(item.get('id', '')) == str(problem.local_problem_id):
                     modules = item.get('modules', {})
+                    test_cases = normalize_test_cases(item.get('test_cases', []))
+                    evaluation_mode = (item.get('evaluation_mode') or ('testcase' if test_cases else 'ai'))
                     break
         except Exception as e:
             print(f"[resume] 恢复本地题库模块失败: {e}")
+
+    if not test_cases:
+        test_cases = problem.get_test_cases()
+        evaluation_mode = problem.evaluation_mode or ('testcase' if test_cases else 'ai')
 
     problem_info = {
         "problem": problem.problem_text,
@@ -3474,6 +3706,8 @@ def resume_problem(problem_id):
         "difficulty": problem.difficulty,
         "topics": topics,
         "modules": modules,
+        "test_cases": test_cases,
+        "evaluation_mode": evaluation_mode,
         "source": problem.source,
         "practice_problem_id": problem.id,
         "timestamp": time.time()
@@ -3504,7 +3738,10 @@ def resume_problem(problem_id):
         "correct_count": problem.correct_count,
         "last_code": last_code,
         "has_modules": bool(modules),
-        "available_modules": available_modules
+        "available_modules": available_modules,
+        "evaluation_mode": evaluation_mode,
+        "has_test_cases": bool(test_cases),
+        "test_case_count": len(test_cases)
     })
 
 

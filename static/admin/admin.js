@@ -44,6 +44,7 @@ function clearEditor() {
     $('modal-editor-meta').textContent = '';
     $('field-problem').value = '';
     $('field-answer').value = '';
+    $('field-testcases').value = '[]';
     $('field-thought').value = '';
     $('field-framework').value = '';
     $('field-pseudocode').value = '';
@@ -59,17 +60,28 @@ function fillEditor(item) {
             : `${item.homework_name || ''} / 第 ${Number(item.problem_index) + 1} 题 / ${item.homework_key || ''}`;
     $('field-problem').value = item.problem || '';
     $('field-answer').value = item.standard_answer || '';
+    $('field-testcases').value = JSON.stringify(item.test_cases || [], null, 2);
     $('field-thought').value = (item.modules || {})['思路'] || '';
     $('field-framework').value = (item.modules || {})['框架'] || '';
     $('field-pseudocode').value = (item.modules || {})['伪代码'] || '';
     $('field-core').value = (item.modules || {})['核心语句'] || '';
+    $('generate-testcases-btn').style.display = state.mode === 'knowledge' ? 'inline-block' : 'none';
     $('editor-modal-wrap').classList.remove('hidden');
 }
 
 function currentPayload() {
+    let testCases = [];
+    try {
+        testCases = JSON.parse(($('field-testcases').value || '[]').trim() || '[]');
+        if (!Array.isArray(testCases)) throw new Error('测试点必须是数组');
+    } catch (e) {
+        throw new Error(`测试点 JSON 格式无效：${e.message}`);
+    }
     return {
         problem: $('field-problem').value,
         standard_answer: $('field-answer').value,
+        test_cases: testCases,
+        evaluation_mode: testCases.length ? 'testcase' : 'ai',
         modules: {
             '思路': $('field-thought').value,
             '框架': $('field-framework').value,
@@ -110,6 +122,7 @@ function renderKnowledgeList(items) {
             <div class="list-item-subtitle">${item.preview || item.id || ''}</div>
             <div class="list-item-meta">
                 <span class="pill ${diffClass}">${item.difficulty || ''}</span>
+                <span class="pill">${item.has_test_cases ? `测试点 ${item.test_case_count || 0}` : '无测试点'}</span>
                 <span class="muted">${item.id || ''}</span>
             </div>
         `;
@@ -186,6 +199,9 @@ function formatJobMeta(job) {
     const meta = job.meta || {};
     if (job.type === 'knowledge_batch') {
         return `知识点 ${meta.topic || ''} / 难度 ${meta.difficulty || ''} / 目标 ${meta.target_count || 0} / 当前已有 ${meta.existing_count ?? meta.current_count ?? 0}`;
+    }
+    if (job.type === 'knowledge_testcase_single' || job.type === 'knowledge_testcase_batch') {
+        return `补测试点 / 知识点 ${meta.topic || '全部'} / 难度 ${meta.difficulty || '全部'} / 数量 ${meta.item_count || meta.target_count || 1}`;
     }
     if (job.type === 'homework_batch') {
         const grouped = {};
@@ -358,17 +374,24 @@ async function generateKnowledge() {
             method: 'POST',
             body: JSON.stringify({ topic, difficulty }),
         });
-        const item = data.item;
-        state.selectedKnowledgeId = item.id;
         state.selectedJobId = data.job?.id || state.selectedJobId;
-        $('knowledge-topic').value = item.topic || topic;
-        $('knowledge-difficulty').value = item.difficulty || difficulty;
-        fillEditor(item);
-        await loadKnowledgeList();
         await refreshJobs();
-        setStatus('editor-status', '知识点题生成完成');
+        setStatus('editor-status', '知识点题生成任务已创建，完成后刷新列表查看');
     } catch (e) {
         setStatus('editor-status', e.message, true);
+    }
+}
+
+async function testSettings() {
+    try {
+        setStatus('settings-status', '正在测试模型连接...');
+        const data = await api('/api/admin/settings/test', {
+            method: 'POST',
+        });
+        const finishReason = data.details?.finish_reason ? ` / finish_reason=${data.details.finish_reason}` : '';
+        setStatus('settings-status', `${data.message || '模型连通成功'}${finishReason}`);
+    } catch (e) {
+        setStatus('settings-status', e.message, true);
     }
 }
 
@@ -385,6 +408,23 @@ async function createKnowledgeBatch() {
         });
         await refreshJobs();
         setStatus('editor-status', '知识点批任务已创建');
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
+async function createKnowledgeTestcaseBatch() {
+    try {
+        const topic = $('knowledge-topic').value.trim();
+        const difficulty = $('knowledge-difficulty').value;
+        setStatus('editor-status', '正在创建测试点补全任务...');
+        const data = await api('/api/admin/jobs/knowledge-testcase-batch', {
+            method: 'POST',
+            body: JSON.stringify({ topic, difficulty, force: false }),
+        });
+        state.selectedJobId = data.job?.id || state.selectedJobId;
+        await refreshJobs();
+        setStatus('editor-status', '测试点补全任务已创建');
     } catch (e) {
         setStatus('editor-status', e.message, true);
     }
@@ -430,12 +470,25 @@ async function generateHomework() {
                 problem_index: state.selectedProblemIndex,
             }),
         });
-        const item = data.item;
         state.selectedJobId = data.job?.id || state.selectedJobId;
-        fillEditor(item);
-        await loadHomeworkList();
         await refreshJobs();
-        setStatus('editor-status', '作业题生成完成');
+        setStatus('editor-status', '作业题生成任务已创建，完成后刷新列表查看');
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
+async function generateCurrentKnowledgeTestcases() {
+    try {
+        if (state.mode !== 'knowledge' || !state.selectedKnowledgeId) throw new Error('请先选中一道知识点题');
+        setStatus('editor-status', '正在为当前题创建测试点生成任务...');
+        const data = await api('/api/admin/knowledge/testcases/generate', {
+            method: 'POST',
+            body: JSON.stringify({ id: state.selectedKnowledgeId }),
+        });
+        state.selectedJobId = data.job?.id || state.selectedJobId;
+        await refreshJobs();
+        setStatus('editor-status', '测试点生成任务已创建');
     } catch (e) {
         setStatus('editor-status', e.message, true);
     }
@@ -496,15 +549,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     $('login-btn').onclick = login;
     $('logout-btn').onclick = logout;
     $('save-settings-btn').onclick = saveSettings;
+    $('test-settings-btn').onclick = testSettings;
     $('tab-knowledge').onclick = () => switchMode('knowledge');
     $('tab-homework').onclick = () => switchMode('homework');
     $('knowledge-refresh-btn').onclick = loadKnowledgeList;
     $('homework-refresh-btn').onclick = loadHomeworkList;
     $('knowledge-generate-btn').onclick = generateKnowledge;
     $('knowledge-batch-btn').onclick = createKnowledgeBatch;
+    $('knowledge-testcase-batch-btn').onclick = createKnowledgeTestcaseBatch;
     $('homework-batch-btn').onclick = createHomeworkBatch;
     $('save-item-btn').onclick = saveCurrentItem;
     $('generate-item-btn').onclick = regenerateCurrentItem;
+    $('generate-testcases-btn').onclick = generateCurrentKnowledgeTestcases;
     $('homework-key').onchange = loadHomeworkList;
     $('knowledge-topic').onchange = loadKnowledgeList;
     $('knowledge-difficulty').onchange = () => {

@@ -4,6 +4,8 @@
 """
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
+import json
+from sqlalchemy import inspect, text
 
 db = SQLAlchemy()
 
@@ -44,6 +46,9 @@ class PracticeProblem(db.Model):
     language = db.Column(db.String(20), default='C', comment='编程语言')
     problem_text = db.Column(db.Text, nullable=False, comment='题目内容')
     standard_answer = db.Column(db.Text, default='', comment='标准答案')
+    evaluation_mode = db.Column(db.String(20), default='ai', comment='评测方式: ai/testcase')
+    test_cases_json = db.Column(db.Text, default='', comment='测试点JSON')
+    test_case_generated_at = db.Column(db.DateTime, nullable=True, comment='测试点生成时间')
     source = db.Column(db.String(50), default='llm_generated', comment='来源: local_problem_bank/llm_generated/custom')
     local_problem_id = db.Column(db.String(100), default='', comment='本地题库ID（如有）')
     status = db.Column(db.String(20), default='in_progress', comment='状态: in_progress/solved/abandoned')
@@ -58,6 +63,7 @@ class PracticeProblem(db.Model):
                                   order_by='CodeSubmission.created_at.desc()')
 
     def to_dict(self, include_submissions=False):
+        test_cases = self.get_test_cases()
         result = {
             'id': self.id,
             'student_id': self.student.student_id if self.student else None,
@@ -65,6 +71,11 @@ class PracticeProblem(db.Model):
             'difficulty': self.difficulty,
             'language': self.language,
             'problem_text': self.problem_text,
+            'standard_answer': self.standard_answer,
+            'evaluation_mode': self.evaluation_mode or ('testcase' if test_cases else 'ai'),
+            'test_cases': test_cases,
+            'test_case_count': len(test_cases),
+            'has_test_cases': bool(test_cases),
             'source': self.source,
             'status': self.status,
             'attempt_count': self.attempt_count,
@@ -88,6 +99,8 @@ class PracticeProblem(db.Model):
             'difficulty': self.difficulty,
             'language': self.language,
             'problem_summary': summary,
+            'evaluation_mode': self.evaluation_mode or ('testcase' if self.get_test_cases() else 'ai'),
+            'has_test_cases': bool(self.get_test_cases()),
             'status': self.status,
             'attempt_count': self.attempt_count,
             'correct_count': self.correct_count,
@@ -95,6 +108,15 @@ class PracticeProblem(db.Model):
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None
         }
+
+    def get_test_cases(self):
+        if not self.test_cases_json:
+            return []
+        try:
+            data = json.loads(self.test_cases_json)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
 
 
 class CodeSubmission(db.Model):
@@ -199,7 +221,7 @@ def get_or_create_student(student_id, name='', class_name=''):
 
 def save_practice_problem(student_id, topic, difficulty, problem_text,
                           standard_answer='', language='C', source='llm_generated',
-                          local_problem_id=''):
+                          local_problem_id='', evaluation_mode='ai', test_cases=None):
     """持久化保存一道练习题目，返回 PracticeProblem 对象"""
     student = get_or_create_student(student_id)
     problem = PracticeProblem(
@@ -209,6 +231,9 @@ def save_practice_problem(student_id, topic, difficulty, problem_text,
         language=language,
         problem_text=problem_text,
         standard_answer=standard_answer,
+        evaluation_mode=evaluation_mode,
+        test_cases_json=json.dumps(test_cases or [], ensure_ascii=False),
+        test_case_generated_at=datetime.utcnow() if test_cases else None,
         source=source,
         local_problem_id=local_problem_id,
         status='in_progress'
@@ -225,6 +250,25 @@ def update_practice_problem_answer(problem_id, standard_answer):
         problem.standard_answer = standard_answer
         problem.updated_at = datetime.utcnow()
         db.session.commit()
+    return problem
+
+
+def update_practice_problem_assets(problem_id, standard_answer=None, evaluation_mode=None, test_cases=None):
+    """更新题目的标准答案/评测方式/测试点"""
+    problem = PracticeProblem.query.get(problem_id)
+    if not problem:
+        return None
+
+    if standard_answer is not None:
+        problem.standard_answer = standard_answer
+    if evaluation_mode is not None:
+        problem.evaluation_mode = evaluation_mode
+    if test_cases is not None:
+        problem.test_cases_json = json.dumps(test_cases, ensure_ascii=False)
+        problem.test_case_generated_at = datetime.utcnow() if test_cases else None
+
+    problem.updated_at = datetime.utcnow()
+    db.session.commit()
     return problem
 
 
@@ -372,3 +416,33 @@ def save_answer_record(student_id, session_id, topic, difficulty, problem_text,
 
     db.session.commit()
     return record
+
+
+def ensure_practice_problem_schema():
+    """为旧库补齐新字段，避免手工迁移。"""
+    inspector = inspect(db.engine)
+    if 'practice_problems' not in inspector.get_table_names():
+        return
+
+    columns = {col['name'] for col in inspector.get_columns('practice_problems')}
+    alter_statements = []
+
+    if 'evaluation_mode' not in columns:
+        alter_statements.append(
+            "ALTER TABLE practice_problems ADD COLUMN evaluation_mode VARCHAR(20) DEFAULT 'ai' COMMENT '评测方式: ai/testcase'"
+        )
+    if 'test_cases_json' not in columns:
+        alter_statements.append(
+            "ALTER TABLE practice_problems ADD COLUMN test_cases_json TEXT NULL COMMENT '测试点JSON'"
+        )
+    if 'test_case_generated_at' not in columns:
+        alter_statements.append(
+            "ALTER TABLE practice_problems ADD COLUMN test_case_generated_at DATETIME NULL COMMENT '测试点生成时间'"
+        )
+
+    if not alter_statements:
+        return
+
+    with db.engine.begin() as conn:
+        for stmt in alter_statements:
+            conn.execute(text(stmt))

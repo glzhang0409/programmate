@@ -1,5 +1,173 @@
 [
   {
+    "id": "job_1776417809128",
+    "type": "knowledge_testcase_batch",
+    "scope": "知识点题批量补测试点：数组/全部",
+    "status": "completed",
+    "created_at": "2026-04-17 17:23:29",
+    "started_at": "2026-04-17 17:23:29",
+    "finished_at": "2026-04-17 18:54:04",
+    "total": 59,
+    "completed": 59,
+    "failed": 0,
+    "meta": {
+      "topic": "数组",
+      "difficulty": "全部难度",
+      "item_count": 59,
+      "force": false
+    }
+  },
+  {
+    "id": "job_1776417553025",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "completed",
+    "created_at": "2026-04-17 17:19:13",
+    "started_at": "2026-04-17 17:19:13",
+    "finished_at": "2026-04-17 17:20:06",
+    "total": 1,
+    "completed": 1,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776417254726",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "interrupted",
+    "created_at": "2026-04-17 17:14:14",
+    "started_at": "2026-04-17 17:14:14",
+    "finished_at": "2026-04-17 17:16:39",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776415745968",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "interrupted",
+    "created_at": "2026-04-17 16:49:05",
+    "started_at": "2026-04-17 16:49:05",
+    "finished_at": "2026-04-17 16:53:54",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776415189796",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "failed",
+    "created_at": "2026-04-17 16:39:49",
+    "started_at": "2026-04-17 16:39:49",
+    "finished_at": "2026-04-17 16:40:27",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776415125083",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "failed",
+    "created_at": "2026-04-17 16:38:45",
+    "started_at": "2026-04-17 16:38:45",
+    "finished_at": "2026-04-17 16:39:22",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776415089527",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "interrupted",
+    "created_at": "2026-04-17 16:38:09",
+    "started_at": "2026-04-17 16:38:09",
+    "finished_at": "2026-04-17 16:48:48",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776415046045",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "interrupted",
+    "created_at": "2026-04-17 16:37:26",
+    "started_at": "2026-04-17 16:37:26",
+    "finished_at": "2026-04-17 16:48:48",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776414989739",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "interrupted",
+    "created_at": "2026-04-17 16:36:29",
+    "started_at": "2026-04-17 16:36:29",
+    "finished_at": "2026-04-17 16:48:48",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776414874352",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "failed",
+    "created_at": "2026-04-17 16:34:34",
+    "started_at": "2026-04-17 16:34:34",
+    "finished_at": "2026-04-17 16:35:10",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
+    "id": "job_1776414872263",
+    "type": "knowledge_testcase_single",
+    "scope": "知识点题测试点生成：数组_简单_1775366088828",
+    "status": "failed",
+    "created_at": "2026-04-17 16:34:32",
+    "started_at": "2026-04-17 16:34:32",
+    "finished_at": "2026-04-17 16:35:09",
+    "total": 1,
+    "completed": 0,
+    "failed": 0,
+    "meta": {
+      "item_id": "数组_简单_1775366088828"
+    }
+  },
+  {
     "id": "job_1775397336433",
     "type": "knowledge_single",
     "scope": "知识点单题生成：哈希表/简单",

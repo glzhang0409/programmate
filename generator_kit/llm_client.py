@@ -46,8 +46,24 @@ class LLMClient:
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                        stream=True,
                 )
-                return response.choices[0].message.content
+                parts: List[str] = []
+                for chunk in response:
+                    if not getattr(chunk, "choices", None):
+                        continue
+                    delta = getattr(chunk.choices[0], "delta", None)
+                    if not delta:
+                        continue
+                    piece = getattr(delta, "content", None)
+                    if piece:
+                        parts.append(piece)
+
+                content = "".join(parts).strip()
+                if content:
+                    return content
+
+                raise ValueError("LLM流式返回成功但正文为空（delta.content 为空）")
             except Exception as e:
                 last_error = e
                 if attempt < self.max_retries - 1:
@@ -90,9 +106,11 @@ class LLMClient:
 _client: Optional[LLMClient] = None
 
 
-def get_client() -> LLMClient:
+def get_client(config: Optional[Dict[str, Any]] = None) -> LLMClient:
     """获取全局LLM客户端实例"""
     global _client
+    if config is not None:
+        return LLMClient(config=config)
     if _client is None:
         _client = LLMClient()
     return _client

@@ -97,16 +97,32 @@ def call_llm(messages, max_retries=3, client_instance=None, model_name=None, log
                 model=model_to_use,
                 messages=messages,
                 temperature=0.6,
-                timeout=60
+                timeout=60,
+                stream=True
             )
-            return response.choices[0].message.content
+            parts = []
+            for chunk in response:
+                if not getattr(chunk, "choices", None):
+                    continue
+                delta = getattr(chunk.choices[0], "delta", None)
+                if not delta:
+                    continue
+                piece = getattr(delta, "content", None)
+                if piece:
+                    parts.append(piece)
+
+            content = "".join(parts).strip()
+            if content:
+                return content
+
+            raise ValueError("LLM流式返回成功但正文为空（delta.content 为空）")
         except Exception as e:
             message = f"Error calling LLM: {e}. Retrying {i+1}/{max_retries}..."
             print(message)
             if logger:
                 logger(message)
             time.sleep(2)
-    return ""
+    raise RuntimeError(f"LLM调用失败，已重试 {max_retries} 次仍未成功")
 
 def _redact_standard_answer_for_completion(standard_answer):
     import re

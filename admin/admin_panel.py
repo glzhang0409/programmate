@@ -18,6 +18,7 @@ if BASE_DIR not in sys.path:
 
 from retriever import LeetCodeRetriever
 from app_pregenerator.batch_generator import build_client as build_batch_client, generate_full_problem_pipeline
+from generator_kit import generate_cases
 from app_pregenerator.homework_pregenerator import (
     DEFAULT_API_KEY,
     DEFAULT_BASE_URL,
@@ -87,6 +88,9 @@ BATCH_STATE = {
     "logs": {},
     "lock": threading.Lock(),
 }
+
+DEFAULT_TESTCASE_COUNT = 6
+DEFAULT_JOB_RETRIES = 3
 
 
 def default_admin_settings() -> Dict[str, Any]:
@@ -184,6 +188,8 @@ def summarize_job_meta(job: Dict[str, Any]) -> str:
     meta = job.get("meta", {})
     if job.get("type") == "knowledge_batch":
         return f"{meta.get('topic','')} / {meta.get('difficulty','')} / 目标 {meta.get('target_count',0)} 道"
+    if job.get("type") in {"knowledge_testcase_single", "knowledge_testcase_batch"}:
+        return f"{meta.get('topic','全部')} / {meta.get('difficulty','全部难度')} / 补测试点 {meta.get('target_count', meta.get('item_count', 0))} 道"
     if job.get("type") == "homework_batch":
         items = meta.get("items", [])
         grouped: Dict[str, List[int]] = {}
@@ -222,7 +228,15 @@ def bootstrap_batch_state() -> None:
     jobs = load_jobs()
     BATCH_STATE["jobs"] = jobs if isinstance(jobs, list) else []
     for job in BATCH_STATE["jobs"]:
+        if job.get("status") in {"running", "queued"}:
+            job["status"] = "interrupted"
+            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            BATCH_STATE["logs"].setdefault(job.get("id", ""), []).append(
+                f"[{time.strftime('%H:%M:%S')}] 进程重启，任务状态已恢复为 interrupted"
+            )
+    for job in BATCH_STATE["jobs"]:
         BATCH_STATE["logs"].setdefault(job.get("id", ""), [])
+    persist_jobs()
     # 进程重启后不恢复运行中的任务，只保留历史
     BATCH_STATE["current_job_id"] = None
 
@@ -267,8 +281,72 @@ def call_llm(messages: List[Dict[str, str]], temperature: float = 0.6, timeout: 
         messages=messages,
         temperature=temperature,
         timeout=timeout,
+        stream=True,
     )
-    return (response.choices[0].message.content or "").strip()
+    parts = []
+    for chunk in response:
+        if not getattr(chunk, "choices", None):
+            continue
+        delta = getattr(chunk.choices[0], "delta", None)
+        if not delta:
+            continue
+        piece = getattr(delta, "content", None)
+        if piece:
+            parts.append(piece)
+    content = "".join(parts).strip()
+    if content:
+        return content
+    raise ValueError("LLM流式返回成功但正文为空（delta.content 为空）")
+
+
+def test_llm_connection() -> Dict[str, Any]:
+    client, model = build_client_and_model()
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": "请只回答 OK"}],
+        temperature=0,
+        timeout=60,
+        stream=True,
+    )
+    parts = []
+    finish_reason = None
+    chunk_count = 0
+    for chunk in response:
+        chunk_count += 1
+        if not getattr(chunk, "choices", None):
+            continue
+        choice = chunk.choices[0]
+        if getattr(choice, "finish_reason", None):
+            finish_reason = choice.finish_reason
+        delta = getattr(choice, "delta", None)
+        if not delta:
+            continue
+        piece = getattr(delta, "content", None)
+        if piece:
+            parts.append(piece)
+    usable_text = "".join(parts).strip()
+
+    return {
+        "model": model,
+        "finish_reason": finish_reason,
+        "content": usable_text or None,
+        "reasoning_content": None,
+        "usable_text": usable_text,
+        "usage": None,
+        "chunk_count": chunk_count,
+    }
+
+
+def get_generator_llm_config() -> Dict[str, Any]:
+    settings = load_admin_settings()
+    llm = settings["llm"]
+    return {
+        "api_key": (llm.get("api_key") or "").strip(),
+        "base_url": (llm.get("base_url") or "").strip(),
+        "model": (llm.get("model") or "").strip(),
+        "timeout": 120,
+        "max_retries": DEFAULT_JOB_RETRIES,
+    }
 
 
 def load_knowledge_bank() -> List[Dict[str, Any]]:
@@ -277,6 +355,55 @@ def load_knowledge_bank() -> List[Dict[str, Any]]:
 
 def save_knowledge_bank(items: List[Dict[str, Any]]) -> None:
     save_json_file(KNOWLEDGE_BANK_PATH, items)
+
+
+def normalize_test_cases(test_cases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    normalized = []
+    for idx, case in enumerate(test_cases or [], start=1):
+        if not isinstance(case, dict):
+            continue
+        input_data = case.get("input", "")
+        output_data = case.get("output", case.get("expected_output", ""))
+        if input_data is None or output_data is None:
+            continue
+        normalized.append({
+            "index": case.get("index", idx),
+            "input": str(input_data),
+            "output": str(output_data),
+            "description": case.get("description", ""),
+        })
+    return normalized
+
+
+def ensure_knowledge_item_test_cases(item: Dict[str, Any], force: bool = False, logger=None) -> Dict[str, Any]:
+    existing = normalize_test_cases(item.get("test_cases", []))
+    if existing and not force:
+        item["test_cases"] = existing
+        item["evaluation_mode"] = item.get("evaluation_mode") or "testcase"
+        return item
+
+    problem_text = (item.get("problem") or "").strip()
+    if not problem_text:
+        raise ValueError("题面为空，无法生成测试点")
+
+    if logger:
+        logger("开始生成测试点")
+    test_cases = normalize_test_cases(
+        generate_cases(
+            problem_text,
+            count=DEFAULT_TESTCASE_COUNT,
+            llm_config=get_generator_llm_config()
+        )
+    )
+    if not test_cases:
+        raise ValueError("测试点生成结果为空")
+
+    item["test_cases"] = test_cases
+    item["evaluation_mode"] = "testcase"
+    item["test_case_generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if logger:
+        logger(f"测试点生成完成，共 {len(test_cases)} 个")
+    return item
 
 
 def load_homework_bank() -> List[Dict[str, Any]]:
@@ -442,6 +569,21 @@ def run_batch_job(job: Dict[str, Any], runner):
     thread.start()
 
 
+def run_with_retry(job_id: str, action_name: str, func, retries: int = DEFAULT_JOB_RETRIES):
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            if attempt > 1:
+                append_job_log(job_id, f"{action_name} 第 {attempt}/{retries} 次尝试")
+            return func()
+        except Exception as e:
+            last_error = e
+            append_job_log(job_id, f"{action_name} 失败：{e}")
+            if attempt < retries:
+                time.sleep(min(2 * attempt, 6))
+    raise RuntimeError(f"{action_name} 连续失败 {retries} 次：{last_error}")
+
+
 def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: int):
     existing_items = [x for x in load_knowledge_bank() if x.get("topic") == topic and x.get("difficulty") == difficulty]
     current_count = len(existing_items)
@@ -457,7 +599,16 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
     for i in range(need):
         append_job_log(job_id, f"开始生成第 {i + 1}/{need} 道")
         try:
-            item = generate_knowledge_pipeline(topic, difficulty, logger=lambda msg: append_job_log(job_id, f"[知识点流水线] {msg}"))
+            item = run_with_retry(
+                job_id,
+                f"知识点题生成 {topic}/{difficulty}",
+                lambda: generate_knowledge_pipeline(topic, difficulty, logger=lambda msg: append_job_log(job_id, f"[知识点流水线] {msg}")),
+            )
+            run_with_retry(
+                job_id,
+                f"测试点生成 {item.get('id', topic)}",
+                lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
+            )
             upsert_knowledge_item(item)
             completed += 1
             update_job(job_id, completed=completed, failed=failed)
@@ -466,6 +617,7 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
             failed += 1
             update_job(job_id, completed=completed, failed=failed)
             append_job_log(job_id, f"生成失败：{e}")
+            raise RuntimeError(f"批量任务终止：第 {i + 1} 道题连续失败 {DEFAULT_JOB_RETRIES} 次")
 
 
 def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]]):
@@ -478,7 +630,11 @@ def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]]):
         pi = int(item["problem_index"])
         append_job_log(job_id, f"开始生成第 {idx}/{total} 题：{hk} / #{pi + 1}")
         try:
-            result = generate_homework_pipeline(hk, pi, logger=lambda msg: append_job_log(job_id, f"[作业流水线] {msg}"))
+            result = run_with_retry(
+                job_id,
+                f"作业题生成 {hk}/#{pi + 1}",
+                lambda: generate_homework_pipeline(hk, pi, logger=lambda msg: append_job_log(job_id, f"[作业流水线] {msg}")),
+            )
             upsert_homework_item(result)
             completed += 1
             update_job(job_id, completed=completed, failed=failed)
@@ -487,15 +643,66 @@ def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]]):
             failed += 1
             update_job(job_id, completed=completed, failed=failed)
             append_job_log(job_id, f"生成失败：{hk} / #{pi + 1} / {e}")
+            raise RuntimeError(f"批量任务终止：{hk} 第 {pi + 1} 题连续失败 {DEFAULT_JOB_RETRIES} 次")
 
 
 def run_single_knowledge_job(job_id: str, topic: str, difficulty: str):
     update_job(job_id, total=1)
     append_job_log(job_id, "开始执行单题知识点生成")
-    item = generate_knowledge_pipeline(topic, difficulty, logger=lambda msg: append_job_log(job_id, f"[知识点流水线] {msg}"))
+    item = run_with_retry(
+        job_id,
+        f"知识点单题生成 {topic}/{difficulty}",
+        lambda: generate_knowledge_pipeline(topic, difficulty, logger=lambda msg: append_job_log(job_id, f"[知识点流水线] {msg}")),
+    )
+    run_with_retry(
+        job_id,
+        f"单题测试点生成 {item.get('id', topic)}",
+        lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
+    )
     upsert_knowledge_item(item)
     update_job(job_id, completed=1)
     append_job_log(job_id, f"生成成功：{item.get('id')}")
+
+
+def run_single_knowledge_testcase_job(job_id: str, item_id: str, force: bool = True):
+    update_job(job_id, total=1)
+    item = find_knowledge_item(item_id)
+    if not item:
+        raise ValueError("题目不存在")
+    append_job_log(job_id, f"开始生成测试点：{item_id}")
+    run_with_retry(
+        job_id,
+        f"测试点生成 {item_id}",
+        lambda: ensure_knowledge_item_test_cases(item, force=force, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
+    )
+    upsert_knowledge_item(item)
+    update_job(job_id, completed=1)
+    append_job_log(job_id, f"测试点生成成功：{item_id}")
+
+
+def run_knowledge_testcase_batch(job_id: str, items: List[Dict[str, Any]], force: bool = False):
+    total = len(items)
+    update_job(job_id, total=total)
+    completed = 0
+    failed = 0
+    for idx, item in enumerate(items, start=1):
+        item_id = item.get("id", "")
+        append_job_log(job_id, f"开始处理第 {idx}/{total} 题：{item_id}")
+        try:
+            run_with_retry(
+                job_id,
+                f"批量测试点生成 {item_id}",
+                lambda: ensure_knowledge_item_test_cases(item, force=force, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
+            )
+            upsert_knowledge_item(item)
+            completed += 1
+            update_job(job_id, completed=completed, failed=failed)
+            append_job_log(job_id, f"测试点生成成功：{item_id}")
+        except Exception as e:
+            failed += 1
+            update_job(job_id, completed=completed, failed=failed)
+            append_job_log(job_id, f"测试点生成失败：{item_id} / {e}")
+            raise RuntimeError(f"批量任务终止：{item_id} 连续失败 {DEFAULT_JOB_RETRIES} 次")
 
 
 def run_single_homework_job(job_id: str, homework_key: str, problem_index: int):
@@ -566,6 +773,29 @@ def update_admin_settings():
     return jsonify({"ok": True})
 
 
+@admin_bp.route("/api/admin/settings/test", methods=["POST"])
+@admin_required
+def test_admin_settings():
+    try:
+        result = test_llm_connection()
+        if result["usable_text"]:
+            return jsonify({
+                "ok": True,
+                "message": f"模型连通成功：{result['usable_text']}",
+                "details": result,
+            })
+        return jsonify({
+            "ok": False,
+            "message": "接口可达，但模型返回空正文（content/reasoning_content 都为空）",
+            "details": result,
+        }), 502
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": str(e),
+        }), 500
+
+
 @admin_bp.route("/api/admin/summary", methods=["GET"])
 @admin_required
 def admin_summary():
@@ -605,6 +835,9 @@ def knowledge_list():
             "difficulty": item.get("difficulty", ""),
             "title": (item.get("problem", "").splitlines()[0] or "").replace("#", "").strip()[:80] if item.get("problem") else "",
             "preview": next((line.strip() for line in item.get("problem", "").splitlines() if line.strip() and not line.strip().startswith("#")), "")[:120],
+            "has_test_cases": bool(normalize_test_cases(item.get("test_cases", []))),
+            "test_case_count": len(normalize_test_cases(item.get("test_cases", []))),
+            "evaluation_mode": item.get("evaluation_mode", "ai"),
         }
         for item in items
     ]
@@ -618,6 +851,8 @@ def knowledge_item():
     item = find_knowledge_item(item_id)
     if not item:
         return jsonify({"error": "题目不存在"}), 404
+    item["test_cases"] = normalize_test_cases(item.get("test_cases", []))
+    item["evaluation_mode"] = item.get("evaluation_mode") or ("testcase" if item["test_cases"] else "ai")
     return jsonify(item)
 
 
@@ -646,6 +881,23 @@ def generate_knowledge():
         meta={"topic": topic, "difficulty": difficulty},
     )
     run_batch_job(job, lambda job_id: run_single_knowledge_job(job_id, topic, difficulty))
+    return jsonify({"job": serialize_job(job)})
+
+
+@admin_bp.route("/api/admin/knowledge/testcases/generate", methods=["POST"])
+@admin_required
+def generate_knowledge_testcases():
+    data = request.json or {}
+    item_id = data.get("id", "").strip()
+    if not item_id:
+        return jsonify({"error": "缺少题目 id"}), 400
+    job = create_job(
+        job_type="knowledge_testcase_single",
+        scope=f"知识点题测试点生成：{item_id}",
+        total=1,
+        meta={"item_id": item_id},
+    )
+    run_batch_job(job, lambda job_id: run_single_knowledge_testcase_job(job_id, item_id, True))
     return jsonify({"job": serialize_job(job)})
 
 
@@ -769,6 +1021,43 @@ def create_knowledge_batch():
         },
     )
     run_batch_job(job, lambda job_id: run_knowledge_batch(job_id, topic, difficulty, target_count))
+    return jsonify({"job": serialize_job(job)})
+
+
+@admin_bp.route("/api/admin/jobs/knowledge-testcase-batch", methods=["POST"])
+@admin_required
+def create_knowledge_testcase_batch():
+    if BATCH_STATE["current_job_id"]:
+        return jsonify({"error": "当前已有批处理任务在运行"}), 409
+
+    data = request.json or {}
+    topic = data.get("topic", "").strip()
+    difficulty = data.get("difficulty", "").strip()
+    force = bool(data.get("force", False))
+
+    items = load_knowledge_bank()
+    if topic:
+        items = [x for x in items if x.get("topic", "") == topic]
+    if difficulty:
+        items = [x for x in items if x.get("difficulty", "") == difficulty]
+    if not force:
+        items = [x for x in items if not normalize_test_cases(x.get("test_cases", []))]
+
+    if not items:
+        return jsonify({"error": "没有需要生成测试点的题目"}), 400
+
+    job = create_job(
+        job_type="knowledge_testcase_batch",
+        scope=f"知识点题批量补测试点：{topic or '全部'}/{difficulty or '全部'}",
+        total=len(items),
+        meta={
+            "topic": topic or "全部",
+            "difficulty": difficulty or "全部难度",
+            "item_count": len(items),
+            "force": force,
+        },
+    )
+    run_batch_job(job, lambda job_id: run_knowledge_testcase_batch(job_id, items, force=force))
     return jsonify({"job": serialize_job(job)})
 
 

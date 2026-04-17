@@ -3,6 +3,7 @@
 """
 import json
 import re
+import sys
 from typing import List, Optional, Dict, Any
 from .models import Problem, TestCase, TestStrategy, GenerationResult
 from .llm_client import get_client, LLMClient
@@ -158,14 +159,14 @@ class TestCaseGenerator:
         script_content = self._generate_generator_script(problem, strategy, count)
         
         # 2. 保存并执行脚本
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False, encoding='utf-8', newline='\n') as f:
             script_path = f.name
             f.write(script_content)
             
         try:
             # 执行脚本，捕获输出
             result = subprocess.run(
-                ['python3', script_path], 
+                [sys.executable, script_path],
                 capture_output=True, 
                 text=True, 
                 timeout=30 # 防止死循环
@@ -236,8 +237,13 @@ class TestCaseGenerator:
         # 提取代码块
         match = re.search(r'```python\s*([\s\S]*?)```', response)
         if match:
-            return match.group(1)
-        return response # 如果没有代码块，尝试直接运行返回内容（虽然风险大）
+            code = match.group(1)
+        else:
+            code = response # 如果没有代码块，尝试直接运行返回内容（虽然风险大）
+
+        if not code.lstrip().startswith("# -*- coding: utf-8 -*-"):
+            code = "# -*- coding: utf-8 -*-\n" + code
+        return code
     
     def _build_strategy_prompt(self, problem: Problem, strategy: TestStrategy, count: int) -> str:
         """构建特定策略的生成提示 (Legacy)"""

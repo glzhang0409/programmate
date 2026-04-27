@@ -154,19 +154,6 @@ def persist_submission_result(session_id, problem_info, user_code, diagnosis_res
                 )
             except Exception as sub_err:
                 print(f"[DB] CodeSubmission 保存失败: {sub_err}")
-
-        save_answer_record(
-            student_id=student_id_number,
-            session_id=session_id,
-            topic=topic_str,
-            difficulty=session.get('xiaohang_difficulty', '简单'),
-            problem_text=current_problem,
-            submitted_code=user_code,
-            diagnosis_result=diagnosis_result,
-            is_correct=is_correct,
-            language=session.get('xiaohang_language', 'C'),
-            practice_problem_id=practice_problem_id
-        )
     except Exception as db_err:
         print(f"[DB] 保存答题记录失败: {db_err}")
 

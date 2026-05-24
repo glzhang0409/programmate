@@ -10,6 +10,7 @@
 """
 from flask import Blueprint, request, jsonify, Response, stream_with_context, session
 from config import XiaohangLLM, get_system_base_prompt, get_system_prompts, get_llm
+from admin import bank_store
 from models import (save_answer_record, save_practice_problem, update_practice_problem_answer,
                      update_practice_problem_assets,
                      save_code_submission, get_practice_history, get_practice_problem_detail,
@@ -39,12 +40,10 @@ DIFFICULTY_PROMPTS = {
     "困难": "设计一道困难难度的编程题，需要深入理解算法原理，考查优化和复杂场景处理能力。"
 }
 
-LOCAL_PROBLEM_BANK_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "app_pregenerator", "problem_bank.json"
-)
-HOMEWORK_GUIDANCE_BANK_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "app_pregenerator", "homework_guidance_bank.json"
-)
+APP_ROOT = os.path.dirname(os.path.abspath(__file__))
+LOCAL_PROBLEM_BANK_PATH = str(bank_store.db_path())
+HOMEWORK_GUIDANCE_BANK_PATH = str(bank_store.db_path())
+bank_store.init_from_legacy_json(force=False)
 LOCAL_BANK_CACHE = {
     "mtime": None,
     "items": []
@@ -154,19 +153,6 @@ def persist_submission_result(session_id, problem_info, user_code, diagnosis_res
                 )
             except Exception as sub_err:
                 print(f"[DB] CodeSubmission 保存失败: {sub_err}")
-
-        save_answer_record(
-            student_id=student_id_number,
-            session_id=session_id,
-            topic=topic_str,
-            difficulty=session.get('xiaohang_difficulty', '简单'),
-            problem_text=current_problem,
-            submitted_code=user_code,
-            diagnosis_result=diagnosis_result,
-            is_correct=is_correct,
-            language=session.get('xiaohang_language', 'C'),
-            practice_problem_id=practice_problem_id
-        )
     except Exception as db_err:
         print(f"[DB] 保存答题记录失败: {db_err}")
 
@@ -184,45 +170,17 @@ def update_session_difficulty_after_correct(is_correct):
 
 
 def load_local_problem_bank():
-    """加载本地预生成题库，并基于文件修改时间做轻量缓存。"""
-    if not os.path.exists(LOCAL_PROBLEM_BANK_PATH):
-        return []
-
+    """加载 SQLite 全局知识点题库，并保留函数名兼容旧调用。"""
     try:
-        mtime = os.path.getmtime(LOCAL_PROBLEM_BANK_PATH)
-        if LOCAL_BANK_CACHE["mtime"] == mtime and LOCAL_BANK_CACHE["items"]:
-            return LOCAL_BANK_CACHE["items"]
-
-        with open(LOCAL_PROBLEM_BANK_PATH, "r", encoding="utf-8") as f:
-            items = json.load(f)
-
-        if not isinstance(items, list):
-            items = []
-
-        LOCAL_BANK_CACHE["mtime"] = mtime
-        LOCAL_BANK_CACHE["items"] = items
-        return items
+        return bank_store.list_problems(source_type="knowledge")
     except Exception as e:
-        print(f"[LocalBank] 加载本地题库失败: {e}")
+        print(f"[LocalBank] 加载 SQLite 题库失败: {e}")
         return []
-
 
 def load_homework_guidance_bank():
-    """加载作业模式的预生成教学资产。"""
-    if not os.path.exists(HOMEWORK_GUIDANCE_BANK_PATH):
-        return {}
-
+    """加载 SQLite 作业模式预生成教学资产。"""
     try:
-        mtime = os.path.getmtime(HOMEWORK_GUIDANCE_BANK_PATH)
-        if HOMEWORK_BANK_CACHE["mtime"] == mtime and HOMEWORK_BANK_CACHE["by_key"]:
-            return HOMEWORK_BANK_CACHE["by_key"]
-
-        with open(HOMEWORK_GUIDANCE_BANK_PATH, "r", encoding="utf-8") as f:
-            items = json.load(f)
-
-        if not isinstance(items, list):
-            items = []
-
+        items = bank_store.list_homework_generated()
         by_key = {}
         for item in items:
             homework_key = item.get("homework_key")
@@ -230,15 +188,10 @@ def load_homework_guidance_bank():
             if homework_key is None or problem_index is None:
                 continue
             by_key[f"{homework_key}:{problem_index}"] = item
-
-        HOMEWORK_BANK_CACHE["mtime"] = mtime
-        HOMEWORK_BANK_CACHE["items"] = items
-        HOMEWORK_BANK_CACHE["by_key"] = by_key
         return by_key
     except Exception as e:
-        print(f"[HomeworkBank] 加载作业资产失败: {e}")
+        print(f"[HomeworkBank] 加载 SQLite 作业资产失败: {e}")
         return {}
-
 
 def get_homework_guidance_entry(homework_key, problem_index):
     if homework_key is None or problem_index is None:
@@ -325,10 +278,62 @@ def get_cached_guidance_content(session_id, guidance_type, problem_info=None):
 
     return ""
 
+class MemoryTTLStore:
+    def __init__(self):
+        self.store = {}
+
+    def _alive(self, key):
+        item = self.store.get(key)
+        if not item:
+            return None
+        value, expires_at = item
+        if expires_at and expires_at < time.time():
+            self.store.pop(key, None)
+            return None
+        return value
+
+    def get(self, key):
+        value = self._alive(key)
+        if value is None:
+            return None
+        return value.encode('utf-8') if isinstance(value, str) else value
+
+    def setex(self, key, ttl, value):
+        self.store[key] = (value, time.time() + int(ttl))
+        return True
+
+    def set(self, key, value):
+        self.store[key] = (value, None)
+        return True
+
+    def delete(self, *keys):
+        count = 0
+        for key in keys:
+            if key in self.store:
+                self.store.pop(key, None)
+                count += 1
+        return count
+
+    def incr(self, key):
+        current = self.get(key)
+        value = int(current.decode('utf-8') if current else 0) + 1
+        self.store[key] = (str(value), self.store.get(key, (None, None))[1])
+        return value
+
+    def expire(self, key, ttl):
+        if key in self.store:
+            value, _ = self.store[key]
+            self.store[key] = (value, time.time() + int(ttl))
+            return True
+        return False
+
+_MEMORY_CACHE = MemoryTTLStore()
+
+
 def get_redis_client():
-    """获取Redis客户端"""
+    """获取缓存客户端；未启用 Redis 时使用进程内 TTL 缓存。"""
     from flask import current_app
-    return current_app.config['SESSION_REDIS']
+    return current_app.config.get('SESSION_REDIS') or _MEMORY_CACHE
 
 def get_previous_guidance_outputs(session_id, guidance_type):
     """获取前置模块的输出，用于构建上下文传递链"""

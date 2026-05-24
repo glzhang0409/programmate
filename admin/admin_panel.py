@@ -5,6 +5,7 @@ import time
 import threading
 from functools import wraps
 from typing import Any, Dict, List, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from flask import Blueprint, Response, current_app, jsonify, request, session
 from openai import OpenAI
@@ -19,6 +20,7 @@ if BASE_DIR not in sys.path:
 from retriever import LeetCodeRetriever
 from app_pregenerator.batch_generator import build_client as build_batch_client, generate_full_problem_pipeline
 from generator_kit import generate_cases
+from admin import bank_store
 from app_pregenerator.homework_pregenerator import (
     DEFAULT_API_KEY,
     DEFAULT_BASE_URL,
@@ -39,10 +41,12 @@ admin_bp = Blueprint("admin_panel", __name__)
 ADMIN_SETTINGS_PATH = os.path.join(BASE_DIR, "admin_settings.json")
 BATCH_JOBS_PATH = os.path.join(BASE_DIR, "admin_batch_jobs.json")
 LOCAL_APP_PREGENERATOR_DIR = os.path.join(PROJECT_ROOT, "app_pregenerator")
-KNOWLEDGE_BANK_PATH = os.path.join(LOCAL_APP_PREGENERATOR_DIR, "problem_bank.json")
-HOMEWORK_BANK_PATH = os.path.join(LOCAL_APP_PREGENERATOR_DIR, "homework_guidance_bank.json")
+ADMIN_DATA_DIR = str(bank_store.DATA_DIR)
+KNOWLEDGE_BANK_PATH = str(bank_store.db_path())
+HOMEWORK_BANK_PATH = str(bank_store.db_path())
 LEETCODE_DB_PATH = os.path.join(PROJECT_ROOT, "leetcode_db.json")
 
+bank_store.init_from_legacy_json(force=False)
 TOPIC_TO_LEETCODE = {
     '栈': 'Stack',
     '队列': 'Queue',
@@ -88,6 +92,7 @@ BATCH_STATE = {
     "logs": {},
     "lock": threading.Lock(),
 }
+BANK_LOCK = threading.Lock()
 
 DEFAULT_TESTCASE_COUNT = 6
 DEFAULT_JOB_RETRIES = 3
@@ -120,15 +125,23 @@ def save_json_file(path: str, data: Any) -> None:
 
 
 def load_jobs() -> List[Dict[str, Any]]:
-    return load_json_file(BATCH_JOBS_PATH, [])
+    jobs = bank_store.load_jobs()
+    if jobs:
+        return jobs
+    legacy = load_json_file(BATCH_JOBS_PATH, [])
+    for job in legacy if isinstance(legacy, list) else []:
+        bank_store.save_job(job)
+    return bank_store.load_jobs()
 
 
 def persist_jobs() -> None:
-    save_json_file(BATCH_JOBS_PATH, BATCH_STATE["jobs"])
+    for job in BATCH_STATE["jobs"]:
+        bank_store.save_job(job)
 
 
 def load_admin_settings() -> Dict[str, Any]:
-    settings = load_json_file(ADMIN_SETTINGS_PATH, default_admin_settings())
+    legacy = load_json_file(ADMIN_SETTINGS_PATH, default_admin_settings())
+    settings = bank_store.load_setting("admin_settings", legacy)
     merged = default_admin_settings()
     merged.update({k: v for k, v in settings.items() if k != "llm"})
     merged["llm"].update(settings.get("llm", {}))
@@ -139,12 +152,13 @@ def save_admin_settings(settings: Dict[str, Any]) -> None:
     current = load_admin_settings()
     current["admin_password"] = settings.get("admin_password", current["admin_password"])
     current["llm"].update(settings.get("llm", {}))
-    save_json_file(ADMIN_SETTINGS_PATH, current)
+    bank_store.save_setting("admin_settings", current)
 
 
 def append_job_log(job_id: str, message: str) -> None:
     timestamp = time.strftime("%H:%M:%S")
     line = f"[{timestamp}] {message}"
+    bank_store.append_job_log(job_id, message)
     with BATCH_STATE["lock"]:
         logs = BATCH_STATE["logs"].setdefault(job_id, [])
         logs.append(line)
@@ -350,11 +364,12 @@ def get_generator_llm_config() -> Dict[str, Any]:
 
 
 def load_knowledge_bank() -> List[Dict[str, Any]]:
-    return load_json_file(KNOWLEDGE_BANK_PATH, [])
+    return bank_store.list_problems(source_type="knowledge")
 
 
 def save_knowledge_bank(items: List[Dict[str, Any]]) -> None:
-    save_json_file(KNOWLEDGE_BANK_PATH, items)
+    for item in items:
+        bank_store.upsert_problem(item, source_type="knowledge")
 
 
 def normalize_test_cases(test_cases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -407,53 +422,30 @@ def ensure_knowledge_item_test_cases(item: Dict[str, Any], force: bool = False, 
 
 
 def load_homework_bank() -> List[Dict[str, Any]]:
-    return load_json_file(HOMEWORK_BANK_PATH, [])
+    return bank_store.list_homework_generated()
 
 
 def save_homework_bank(items: List[Dict[str, Any]]) -> None:
-    save_json_file(HOMEWORK_BANK_PATH, items)
+    for item in items:
+        bank_store.upsert_problem(item, source_type="homework")
 
 
 def find_knowledge_item(item_id: str) -> Optional[Dict[str, Any]]:
-    for item in load_knowledge_bank():
-        if item.get("id") == item_id:
-            return item
-    return None
+    return bank_store.get_problem(item_id)
 
 
 def upsert_knowledge_item(new_item: Dict[str, Any]) -> Dict[str, Any]:
-    items = load_knowledge_bank()
-    found = False
-    for idx, item in enumerate(items):
-        if item.get("id") == new_item.get("id"):
-            items[idx] = new_item
-            found = True
-            break
-    if not found:
-        items.append(new_item)
-    save_knowledge_bank(items)
-    return new_item
+    with BANK_LOCK:
+        return bank_store.upsert_problem(new_item, source_type="knowledge")
 
 
 def find_homework_item(homework_key: str, problem_index: int) -> Optional[Dict[str, Any]]:
-    for item in load_homework_bank():
-        if item.get("homework_key") == homework_key and item.get("problem_index") == problem_index:
-            return item
-    return None
+    return bank_store.get_homework_problem(homework_key, int(problem_index))
 
 
 def upsert_homework_item(new_item: Dict[str, Any]) -> Dict[str, Any]:
-    items = load_homework_bank()
-    found = False
-    for idx, item in enumerate(items):
-        if item.get("homework_key") == new_item.get("homework_key") and item.get("problem_index") == new_item.get("problem_index"):
-            items[idx] = new_item
-            found = True
-            break
-    if not found:
-        items.append(new_item)
-    save_homework_bank(items)
-    return new_item
+    with BANK_LOCK:
+        return bank_store.upsert_problem(new_item, source_type="homework")
 
 
 def build_knowledge_prompt(topic: str, difficulty: str, seed: Optional[Dict[str, Any]]) -> str:
@@ -584,6 +576,97 @@ def run_with_retry(job_id: str, action_name: str, func, retries: int = DEFAULT_J
     raise RuntimeError(f"{action_name} 连续失败 {retries} 次：{last_error}")
 
 
+DEFAULT_KNOWLEDGE_PLAN = {"简单": 30, "中等": 20, "困难": 10}
+
+
+def normalize_workers(value: Any) -> int:
+    workers = int(value or 1)
+    if workers <= 0:
+        raise ValueError("workers 必须大于 0")
+    return workers
+
+
+def run_knowledge_item_generation(job_id: str, topic: str, difficulty: str, label: str = "") -> Dict[str, Any]:
+    prefix = f"{label} " if label else ""
+    item = run_with_retry(
+        job_id,
+        f"{prefix}知识点题生成 {topic}/{difficulty}",
+        lambda: generate_knowledge_pipeline(topic, difficulty, logger=lambda msg: append_job_log(job_id, f"[{prefix}{topic}/{difficulty}] {msg}")),
+    )
+    run_with_retry(
+        job_id,
+        f"{prefix}测试点生成 {item.get('id', topic)}",
+        lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[{prefix}测试点] {msg}")),
+    )
+    upsert_knowledge_item(item)
+    return item
+
+
+def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], workers: int):
+    bank = load_knowledge_bank()
+    tasks: List[Dict[str, Any]] = []
+    for difficulty, target_count in quotas.items():
+        target_count = int(target_count)
+        existing_count = len([x for x in bank if x.get("topic") == topic and x.get("difficulty") == difficulty])
+        need = max(0, target_count - existing_count)
+        append_job_log(job_id, f"{topic}/{difficulty} 当前已有 {existing_count} 道，目标 {target_count} 道，需要补 {need} 道")
+        for i in range(need):
+            tasks.append({"topic": topic, "difficulty": difficulty, "index": i + 1, "need": need})
+    update_job(job_id, total=len(tasks), meta={**(get_job(job_id).get("meta", {}) if get_job(job_id) else {}), "item_count": len(tasks), "workers": workers})
+    if not tasks:
+        append_job_log(job_id, "无需生成，所有难度均已达到目标数量")
+        return
+
+    append_job_log(job_id, f"开始并发生成，共 {len(tasks)} 道，并发数 {workers}")
+    completed = 0
+    failed = 0
+    errors: List[str] = []
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = []
+        for seq, task in enumerate(tasks, start=1):
+            label = f"#{seq}/{len(tasks)}"
+            futures.append(executor.submit(run_knowledge_item_generation, job_id, task["topic"], task["difficulty"], label))
+        for future in as_completed(futures):
+            try:
+                item = future.result()
+                completed += 1
+                append_job_log(job_id, f"生成成功：{item.get('id')}")
+            except Exception as e:
+                failed += 1
+                errors.append(str(e))
+                append_job_log(job_id, f"生成失败：{e}")
+            update_job(job_id, completed=completed, failed=failed)
+    if errors:
+        raise RuntimeError(f"并发知识点任务失败 {failed} 道：{errors[0]}")
+
+
+def generate_homework_item_for_batch(job_id: str, homework_key: str, problem_index: int, label: str = "") -> Dict[str, Any]:
+    prefix = f"{label} " if label else ""
+    result = run_with_retry(
+        job_id,
+        f"{prefix}作业题生成 {homework_key}/#{problem_index + 1}",
+        lambda: generate_homework_pipeline(homework_key, problem_index, logger=lambda msg: append_job_log(job_id, f"[{prefix}作业流水线] {msg}")),
+    )
+    upsert_homework_item(result)
+    return result
+
+
+def collect_missing_homework_items(scope: str = "all", homework_key: str = "") -> List[Dict[str, Any]]:
+    homework_data = load_homework_data()
+    existing = {
+        (item.get("homework_key"), int(item.get("problem_index", -1)))
+        for item in load_homework_bank()
+    }
+    valid_items: List[Dict[str, Any]] = []
+    for key, info in homework_data.items():
+        if scope == "current" and key != homework_key:
+            continue
+        for idx, _problem in enumerate(info.get("problems", [])):
+            if (key, idx) not in existing:
+                valid_items.append({"homework_key": key, "problem_index": idx})
+    return valid_items
+
+
 def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: int):
     existing_items = [x for x in load_knowledge_bank() if x.get("topic") == topic and x.get("difficulty") == difficulty]
     current_count = len(existing_items)
@@ -620,30 +703,33 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
             raise RuntimeError(f"批量任务终止：第 {i + 1} 道题连续失败 {DEFAULT_JOB_RETRIES} 次")
 
 
-def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]]):
+def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]], workers: int = 1):
     total = len(homework_items)
-    update_job(job_id, total=total)
+    update_job(job_id, total=total, meta={**(get_job(job_id).get("meta", {}) if get_job(job_id) else {}), "workers": workers})
     completed = 0
     failed = 0
-    for idx, item in enumerate(homework_items, start=1):
-        hk = item["homework_key"]
-        pi = int(item["problem_index"])
-        append_job_log(job_id, f"开始生成第 {idx}/{total} 题：{hk} / #{pi + 1}")
-        try:
-            result = run_with_retry(
-                job_id,
-                f"作业题生成 {hk}/#{pi + 1}",
-                lambda: generate_homework_pipeline(hk, pi, logger=lambda msg: append_job_log(job_id, f"[作业流水线] {msg}")),
-            )
-            upsert_homework_item(result)
-            completed += 1
+    errors: List[str] = []
+    append_job_log(job_id, f"开始生成作业题，共 {total} 题，并发数 {workers}")
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = []
+        for idx, item in enumerate(homework_items, start=1):
+            hk = item["homework_key"]
+            pi = int(item["problem_index"])
+            label = f"#{idx}/{total}"
+            append_job_log(job_id, f"提交生成：{hk} / 第 {pi + 1} 题")
+            futures.append(executor.submit(generate_homework_item_for_batch, job_id, hk, pi, label))
+        for future in as_completed(futures):
+            try:
+                result = future.result()
+                completed += 1
+                append_job_log(job_id, f"生成成功：{result.get('homework_key')} / 第 {int(result.get('problem_index', 0)) + 1} 题")
+            except Exception as e:
+                failed += 1
+                errors.append(str(e))
+                append_job_log(job_id, f"生成失败：{e}")
             update_job(job_id, completed=completed, failed=failed)
-            append_job_log(job_id, f"生成成功：{hk} / #{pi + 1}")
-        except Exception as e:
-            failed += 1
-            update_job(job_id, completed=completed, failed=failed)
-            append_job_log(job_id, f"生成失败：{hk} / #{pi + 1} / {e}")
-            raise RuntimeError(f"批量任务终止：{hk} 第 {pi + 1} 题连续失败 {DEFAULT_JOB_RETRIES} 次")
+    if errors:
+        raise RuntimeError(f"作业批量任务失败 {failed} 题：{errors[0]}")
 
 
 def run_single_knowledge_job(job_id: str, topic: str, difficulty: str):
@@ -714,9 +800,122 @@ def run_single_homework_job(job_id: str, homework_key: str, problem_index: int):
     append_job_log(job_id, f"生成成功：{homework_key}/第{int(problem_index)+1}题")
 
 
+ADMIN_EXTRA_SCRIPT = r"""
+<script>
+(function () {
+    function $(id) { return document.getElementById(id); }
+    async function adminExtraApi(path, options = {}) {
+        const res = await fetch(path, {
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+            ...options,
+        });
+        const text = await res.text();
+        let data = {};
+        try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+        if (!res.ok) throw new Error(data.error || data.raw || `HTTP ${res.status}`);
+        return data;
+    }
+    function status(text, isError) {
+        const el = $('editor-status') || $('list-status');
+        if (!el) return;
+        el.textContent = text || '';
+        el.style.color = isError ? '#b42318' : '#1d4ed8';
+    }
+    function workersValue(id) {
+        const v = Number(($(id) || {}).value || 3);
+        if (!Number.isFinite(v) || v <= 0) throw new Error('并发数必须大于 0');
+        return v;
+    }
+    function installKnowledgeControls() {
+        const box = $('knowledge-controls');
+        if (!box || $('knowledge-default-plan-btn')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'stack';
+        wrap.innerHTML = `
+            <div class="row">
+                <input id="knowledge-workers" type="number" min="1" value="3" placeholder="并发数">
+                <button id="knowledge-default-plan-btn" class="success">默认配额 30/20/10</button>
+            </div>
+            <div class="muted">默认补齐当前知识点：简单 30、中等 20、困难 10；并发数按左侧填写。</div>
+        `;
+        box.appendChild(wrap);
+        $('knowledge-default-plan-btn').onclick = async () => {
+            try {
+                const topic = $('knowledge-topic').value.trim();
+                if (!topic) throw new Error('请先选择知识点 Tag');
+                status('正在创建默认配额任务...');
+                const data = await adminExtraApi('/api/admin/jobs/knowledge-default-plan', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        topic,
+                        quotas: { '简单': 30, '中等': 20, '困难': 10 },
+                        workers: workersValue('knowledge-workers'),
+                    }),
+                });
+                status(`默认配额任务已创建：${data.job?.id || ''}`);
+            } catch (e) { status(e.message, true); }
+        };
+    }
+    function installHomeworkControls() {
+        const box = $('homework-controls');
+        if (!box || $('homework-missing-all-btn')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'stack';
+        wrap.innerHTML = `
+            <div class="row">
+                <input id="homework-workers" type="number" min="1" value="3" placeholder="并发数">
+                <button id="homework-select-all-visible-btn" class="secondary">全选当前列表</button>
+            </div>
+            <div class="row">
+                <button id="homework-missing-current-btn" class="success">补齐当前作业未生成</button>
+                <button id="homework-missing-all-btn" class="warn">补齐全部作业未生成</button>
+            </div>
+        `;
+        box.appendChild(wrap);
+        $('homework-select-all-visible-btn').onclick = () => {
+            document.querySelectorAll('.homework-batch-checkbox').forEach(el => { el.checked = true; });
+            status('已全选当前列表');
+        };
+        $('homework-missing-current-btn').onclick = async () => {
+            try {
+                const homeworkKey = $('homework-key').value;
+                status('正在创建当前作业补齐任务...');
+                const data = await adminExtraApi('/api/admin/jobs/homework-missing', {
+                    method: 'POST',
+                    body: JSON.stringify({ scope: 'current', homework_key: homeworkKey, workers: workersValue('homework-workers') }),
+                });
+                status(`当前作业补齐任务已创建：${data.job?.id || ''}`);
+            } catch (e) { status(e.message, true); }
+        };
+        $('homework-missing-all-btn').onclick = async () => {
+            try {
+                status('正在创建全部作业补齐任务...');
+                const data = await adminExtraApi('/api/admin/jobs/homework-missing', {
+                    method: 'POST',
+                    body: JSON.stringify({ scope: 'all', workers: workersValue('homework-workers') }),
+                });
+                status(`全部作业补齐任务已创建：${data.job?.id || ''}`);
+            } catch (e) { status(e.message, true); }
+        };
+    }
+    function installExtraControls() {
+        installKnowledgeControls();
+        installHomeworkControls();
+    }
+    window.addEventListener('DOMContentLoaded', installExtraControls);
+    window.addEventListener('load', installExtraControls);
+    setTimeout(installExtraControls, 1000);
+})();
+</script>
+"""
+
 @admin_bp.route("/admin")
 def admin_page():
-    return current_app.send_static_file("admin/index.html")
+    html_path = os.path.join(current_app.static_folder, "admin", "index.html")
+    with open(html_path, "r", encoding="utf-8") as f:
+        html = f.read()
+    return Response(html.replace("</body>", ADMIN_EXTRA_SCRIPT + "</body>"), mimetype="text/html")
 
 
 @admin_bp.route("/api/admin/session", methods=["GET"])
@@ -992,6 +1191,8 @@ def list_jobs():
 def job_logs():
     job_id = request.args.get("job_id", "")
     logs = BATCH_STATE["logs"].get(job_id, [])
+    if not logs:
+        logs = bank_store.get_job_logs(job_id, 200)
     return jsonify({"job_id": job_id, "logs": logs[-200:]})
 
 
@@ -1061,6 +1262,60 @@ def create_knowledge_testcase_batch():
     return jsonify({"job": serialize_job(job)})
 
 
+
+
+@admin_bp.route("/api/admin/jobs/knowledge-default-plan", methods=["POST"])
+@admin_required
+def create_knowledge_default_plan():
+    if BATCH_STATE["current_job_id"]:
+        return jsonify({"error": "当前已有批处理任务在运行"}), 409
+
+    data = request.json or {}
+    topic = data.get("topic", "").strip()
+    quotas = data.get("quotas") or DEFAULT_KNOWLEDGE_PLAN
+    workers = normalize_workers(data.get("workers", 3))
+    if not topic:
+        return jsonify({"error": "缺少 topic"}), 400
+    normalized_quotas = {str(k): int(v) for k, v in quotas.items() if int(v) >= 0}
+    if not normalized_quotas:
+        return jsonify({"error": "缺少有效 quotas"}), 400
+
+    job = create_job(
+        job_type="knowledge_default_plan",
+        scope=f"知识点默认配额生成：{topic} / 简单30 中等20 困难10",
+        total=0,
+        meta={"topic": topic, "quotas": normalized_quotas, "workers": workers},
+    )
+    run_batch_job(job, lambda job_id: run_knowledge_plan_batch(job_id, topic, normalized_quotas, workers))
+    return jsonify({"job": serialize_job(job)})
+
+
+@admin_bp.route("/api/admin/jobs/homework-missing", methods=["POST"])
+@admin_required
+def create_homework_missing_batch():
+    if BATCH_STATE["current_job_id"]:
+        return jsonify({"error": "当前已有批处理任务在运行"}), 409
+
+    data = request.json or {}
+    scope = data.get("scope", "all")
+    homework_key = data.get("homework_key", "")
+    workers = normalize_workers(data.get("workers", 3))
+    if scope not in {"all", "current"}:
+        return jsonify({"error": "scope 必须是 all 或 current"}), 400
+    valid_items = collect_missing_homework_items(scope=scope, homework_key=homework_key)
+    if not valid_items:
+        return jsonify({"error": "没有未生成的作业题"}), 400
+
+    scope_text = f"当前作业 {homework_key}" if scope == "current" else "全部作业"
+    job = create_job(
+        job_type="homework_missing_batch",
+        scope=f"作业题补齐生成：{scope_text} / 共 {len(valid_items)} 题",
+        total=len(valid_items),
+        meta={"items": valid_items, "scope": scope, "homework_key": homework_key, "workers": workers},
+    )
+    run_batch_job(job, lambda job_id: run_homework_batch(job_id, valid_items, workers))
+    return jsonify({"job": serialize_job(job)})
+
 @admin_bp.route("/api/admin/jobs/homework-batch", methods=["POST"])
 @admin_required
 def create_homework_batch():
@@ -1085,7 +1340,7 @@ def create_homework_batch():
         total=len(valid_items),
         meta={"items": valid_items},
     )
-    run_batch_job(job, lambda job_id: run_homework_batch(job_id, valid_items))
+    run_batch_job(job, lambda job_id: run_homework_batch(job_id, valid_items, normalize_workers(data.get("workers", 1))))
     return jsonify({"job": serialize_job(job)})
 
 

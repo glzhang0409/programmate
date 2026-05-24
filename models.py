@@ -222,8 +222,32 @@ def get_or_create_student(student_id, name='', class_name=''):
 def save_practice_problem(student_id, topic, difficulty, problem_text,
                           standard_answer='', language='C', source='llm_generated',
                           local_problem_id='', evaluation_mode='ai', test_cases=None):
-    """持久化保存一道练习题目，返回 PracticeProblem 对象"""
+    """持久化保存一道练习题目，返回 PracticeProblem 对象。
+    对于本地题库题目（有 local_problem_id），如果该学生已有相同题目记录则复用，
+    避免同一道题产生多条历史记录。"""
     student = get_or_create_student(student_id)
+
+    # 本地题库题目去重：同一学生 + 同一 local_problem_id 只保留一条记录
+    if local_problem_id and source == 'local_problem_bank':
+        existing = PracticeProblem.query.filter_by(
+            student_db_id=student.id,
+            local_problem_id=str(local_problem_id)
+        ).first()
+        if existing:
+            # 复用已有记录，重置为进行中状态并更新时间
+            existing.status = 'in_progress'
+            existing.updated_at = datetime.utcnow()
+            # 同步可能更新的字段
+            existing.language = language
+            existing.evaluation_mode = evaluation_mode
+            if test_cases is not None:
+                existing.test_cases_json = json.dumps(test_cases, ensure_ascii=False)
+                existing.test_case_generated_at = datetime.utcnow() if test_cases else None
+            if standard_answer:
+                existing.standard_answer = standard_answer
+            db.session.commit()
+            return existing
+
     problem = PracticeProblem(
         student_db_id=student.id,
         topic=topic,
@@ -240,7 +264,32 @@ def save_practice_problem(student_id, topic, difficulty, problem_text,
     )
     db.session.add(problem)
     db.session.commit()
+
+    # 清理超出限制的旧题目
+    _trim_student_problems(student.id)
+
     return problem
+
+
+def _trim_student_problems(student_db_id):
+    """保留每个学生最近 MAX_PROBLEMS_PER_STUDENT 道题目，删除最早的及其提交。"""
+    total = PracticeProblem.query.filter_by(student_db_id=student_db_id).count()
+    if total <= MAX_PROBLEMS_PER_STUDENT:
+        return
+    overflow = total - MAX_PROBLEMS_PER_STUDENT
+    oldest = (PracticeProblem.query
+              .filter_by(student_db_id=student_db_id)
+              .order_by(PracticeProblem.updated_at.asc())
+              .limit(overflow)
+              .all())
+    for p in oldest:
+        # 先删除关联的提交记录
+        CodeSubmission.query.filter_by(problem_id=p.id).delete()
+        # 清除 answer_records 中的外键引用
+        AnswerRecord.query.filter_by(practice_problem_id=p.id).update(
+            {AnswerRecord.practice_problem_id: None})
+        db.session.delete(p)
+    db.session.commit()
 
 
 def update_practice_problem_answer(problem_id, standard_answer):
@@ -272,8 +321,13 @@ def update_practice_problem_assets(problem_id, standard_answer=None, evaluation_
     return problem
 
 
+MAX_SUBMISSIONS_PER_PROBLEM = 10   # 每道题最多保留的提交记录数
+MAX_PROBLEMS_PER_STUDENT = 200     # 每个学生最多保留的题目数
+
+
 def save_code_submission(problem_id, student_id, submitted_code, diagnosis_result, is_correct):
-    """保存一次代码提交，并更新题目统计"""
+    """保存一次代码提交，并更新题目统计与知识点掌握度。
+    同时限制每道题最多保留 MAX_SUBMISSIONS_PER_PROBLEM 条提交。"""
     student = get_or_create_student(student_id)
     problem = PracticeProblem.query.get(problem_id)
     if not problem:
@@ -301,8 +355,50 @@ def save_code_submission(problem_id, student_id, submitted_code, diagnosis_resul
         problem.status = 'solved'
     problem.updated_at = datetime.utcnow()
 
+    # 更新知识点掌握度
+    topic = problem.topic
+    if topic:
+        mastery = KnowledgeMastery.query.filter_by(
+            student_db_id=student.id, topic=topic
+        ).first()
+        if not mastery:
+            mastery = KnowledgeMastery(
+                student_db_id=student.id,
+                topic=topic,
+                correct_count=1 if is_correct else 0,
+                total_count=1,
+                mastery_level=problem.difficulty or '简单'
+            )
+            db.session.add(mastery)
+        else:
+            mastery.total_count += 1
+            if is_correct:
+                mastery.correct_count += 1
+            mastery.mastery_level = problem.difficulty or '简单'
+            mastery.updated_at = datetime.utcnow()
+
     db.session.commit()
+
+    # 清理超出限制的旧提交
+    _trim_submissions(problem_id)
+
     return submission
+
+
+def _trim_submissions(problem_id):
+    """保留每道题最近 MAX_SUBMISSIONS_PER_PROBLEM 条提交，删除更早的。"""
+    total = CodeSubmission.query.filter_by(problem_id=problem_id).count()
+    if total <= MAX_SUBMISSIONS_PER_PROBLEM:
+        return
+    overflow = total - MAX_SUBMISSIONS_PER_PROBLEM
+    oldest = (CodeSubmission.query
+              .filter_by(problem_id=problem_id)
+              .order_by(CodeSubmission.created_at.asc())
+              .limit(overflow)
+              .all())
+    for s in oldest:
+        db.session.delete(s)
+    db.session.commit()
 
 
 def get_practice_history(student_id, topic=None, status=None, page=1, per_page=20):
@@ -429,15 +525,15 @@ def ensure_practice_problem_schema():
 
     if 'evaluation_mode' not in columns:
         alter_statements.append(
-            "ALTER TABLE practice_problems ADD COLUMN evaluation_mode VARCHAR(20) DEFAULT 'ai' COMMENT '评测方式: ai/testcase'"
+            "ALTER TABLE practice_problems ADD COLUMN evaluation_mode VARCHAR(20) DEFAULT 'ai'"
         )
     if 'test_cases_json' not in columns:
         alter_statements.append(
-            "ALTER TABLE practice_problems ADD COLUMN test_cases_json TEXT NULL COMMENT '测试点JSON'"
+            "ALTER TABLE practice_problems ADD COLUMN test_cases_json TEXT NULL"
         )
     if 'test_case_generated_at' not in columns:
         alter_statements.append(
-            "ALTER TABLE practice_problems ADD COLUMN test_case_generated_at DATETIME NULL COMMENT '测试点生成时间'"
+            "ALTER TABLE practice_problems ADD COLUMN test_case_generated_at DATETIME NULL"
         )
 
     if not alter_statements:

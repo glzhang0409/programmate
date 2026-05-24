@@ -48,4 +48,16 @@ docker-data/
 Thumbs.db
 
 # 学生历史记录
-export_history
+export_history# Local/generated runtime data
+/data/
+data/
+admin/data/*.db
+admin/data/*.db-*
+admin/data/problem_bank.json
+admin/data/homework_guidance_bank.json
+admin/admin_settings.json
+admin/admin_batch_jobs.json
+*.bak_2026*
+.venv_local/
+.pip-tmp/
+.tmp-venv/

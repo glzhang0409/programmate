@@ -50,25 +50,37 @@ redis_host = os.getenv('REDIS_HOST', 'localhost')
 redis_port = int(os.getenv('REDIS_PORT', 6379))
 redis_db = int(os.getenv('REDIS_DB', 0))
 
-app.config['SESSION_TYPE'] = 'redis'
-app.config['SESSION_REDIS'] = redis.Redis(host=redis_host, port=redis_port, db=redis_db)
+session_type = os.getenv('SESSION_TYPE', 'filesystem').lower()
+app.config['SESSION_TYPE'] = session_type
+if session_type == 'redis':
+    app.config['SESSION_REDIS'] = redis.Redis(host=redis_host, port=redis_port, db=redis_db)
+else:
+    session_dir = os.getenv('SESSION_FILE_DIR', os.path.join(os.getenv('HANGFUDAO_DATA_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')), 'flask_session'))
+    os.makedirs(session_dir, exist_ok=True)
+    app.config['SESSION_FILE_DIR'] = session_dir
 # 移除会话时间过期设置，改为页面刷新重置
 # app.config['PERMANENT_SESSION_LIFETIME'] = 1800  # 会话有效期30分钟
-app.secret_key = 'your_secret_key'  # 设置密钥
+app.secret_key = os.getenv('SECRET_KEY', 'your_secret_key')  # 设置密钥
 
 # 初始化 Session
 Session(app)
 
-# MySQL 配置 (保留 20260212 配置)
-mysql_host = os.getenv('MYSQL_HOST', 'localhost')
-mysql_port = os.getenv('MYSQL_PORT', '3307')
-mysql_user = os.getenv('MYSQL_USER', 'root')
-mysql_password = os.getenv('MYSQL_PASSWORD', os.getenv('MYSQL_ROOT_PASSWORD', 'hangfudao123'))
-mysql_database = os.getenv('MYSQL_DATABASE', 'hangfudao')
-app.config['SQLALCHEMY_DATABASE_URI'] = (
-    f'mysql+pymysql://{mysql_user}:{mysql_password}@{mysql_host}:{mysql_port}/{mysql_database}'
-    '?charset=utf8mb4'
-)
+# Student-history database. Defaults to SQLite so one application container plus
+# one mounted data directory can run the project. Set DATABASE_URL to use MySQL.
+data_dir = os.getenv('HANGFUDAO_DATA_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data'))
+os.makedirs(data_dir, exist_ok=True)
+database_url = os.getenv('DATABASE_URL', f"sqlite:///{os.path.join(data_dir, 'hangfudao_app.db')}")
+if database_url.startswith('mysql'):
+    mysql_host = os.getenv('MYSQL_HOST', 'localhost')
+    mysql_port = os.getenv('MYSQL_PORT', '3307')
+    mysql_user = os.getenv('MYSQL_USER', 'root')
+    mysql_password = os.getenv('MYSQL_PASSWORD', os.getenv('MYSQL_ROOT_PASSWORD', 'hangfudao123'))
+    mysql_database = os.getenv('MYSQL_DATABASE', 'hangfudao')
+    database_url = os.getenv(
+        'DATABASE_URL',
+        f'mysql+pymysql://{mysql_user}:{mysql_password}@{mysql_host}:{mysql_port}/{mysql_database}?charset=utf8mb4'
+    )
+app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
     'pool_recycle': 3600,

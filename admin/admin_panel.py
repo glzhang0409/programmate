@@ -1035,7 +1035,10 @@ def admin_page():
     html_path = os.path.join(current_app.static_folder, "admin", "index.html")
     with open(html_path, "r", encoding="utf-8") as f:
         html = f.read()
-    return Response(html.replace("</body>", ADMIN_EXTRA_SCRIPT + "</body>"), mimetype="text/html")
+    # Extra controls have been promoted into static/admin/index.html and
+    # static/admin/admin.js.  Serve the static page directly to avoid duplicate
+    # controls and make browser cache behavior easier to reason about.
+    return Response(html, mimetype="text/html")
 
 
 @admin_bp.route("/api/admin/session", methods=["GET"])

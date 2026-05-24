@@ -118,6 +118,21 @@
                         </div>
                         <button id="knowledge-batch-btn">批量补生成</button>
                         <button id="knowledge-testcase-batch-btn" class="secondary">批量补测试点</button>
+                        <div class="stack" style="border-top:1px solid #e2e8f0; padding-top:12px;">
+                            <div class="row">
+                                <input id="knowledge-workers" type="number" min="1" value="3" placeholder="并发数">
+                                <button id="knowledge-default-plan-btn" class="success">当前知识点默认配额</button>
+                            </div>
+                            <label class="muted" for="knowledge-multi-topics">多选知识点（Ctrl/Shift 可多选）</label>
+                            <select id="knowledge-multi-topics" multiple size="8"></select>
+                            <div class="row">
+                                <button id="knowledge-multi-preview-btn" class="secondary">预估需生成</button>
+                                <button id="knowledge-select-all-topics-btn" class="secondary">全选知识点</button>
+                            </div>
+                            <button id="knowledge-multi-default-plan-btn" class="warn">批量默认配额 30/20/10</button>
+                            <div id="knowledge-multi-preview" class="muted"></div>
+                            <div class="muted">默认补齐：简单 30、中等 20、困难 10。适合一次勾选多个知识点后排队生成。</div>
+                        </div>
                     </div>
 
                     <div id="homework-controls" class="stack hidden">

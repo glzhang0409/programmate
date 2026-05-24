@@ -200,6 +200,14 @@ function formatJobMeta(job) {
     if (job.type === 'knowledge_batch') {
         return `知识点 ${meta.topic || ''} / 难度 ${meta.difficulty || ''} / 目标 ${meta.target_count || 0} / 当前已有 ${meta.existing_count ?? meta.current_count ?? 0}`;
     }
+    if (job.type === 'knowledge_default_plan') {
+        return `默认配额 / 知识点 ${meta.topic || ''} / 数量 ${meta.item_count || meta.target_count || 0} / 并发 ${meta.workers || 1}`;
+    }
+    if (job.type === 'knowledge_multi_default_plan') {
+        const topics = meta.topics || [];
+        const preview = topics.slice(0, 6).join('、') + (topics.length > 6 ? '...' : '');
+        return `多知识点默认配额 / ${topics.length} 个知识点 / ${preview} / 数量 ${meta.item_count || 0} / 并发 ${meta.workers || 1}`;
+    }
     if (job.type === 'knowledge_testcase_single' || job.type === 'knowledge_testcase_batch') {
         return `补测试点 / 知识点 ${meta.topic || '全部'} / 难度 ${meta.difficulty || '全部'} / 数量 ${meta.item_count || meta.target_count || 1}`;
     }
@@ -336,6 +344,32 @@ async function loadSummary() {
         opt.textContent = topic;
         topicSelect.appendChild(opt);
     });
+    populateMultiTopicSelect(data.knowledge_topics || []);
+}
+
+function populateMultiTopicSelect(topics) {
+    const select = $('knowledge-multi-topics');
+    if (!select) return;
+    const previous = new Set(Array.from(select.selectedOptions || []).map(opt => opt.value));
+    select.innerHTML = '';
+    topics.forEach(topic => {
+        const opt = document.createElement('option');
+        opt.value = topic;
+        opt.textContent = topic;
+        opt.selected = previous.has(topic);
+        select.appendChild(opt);
+    });
+}
+
+function knowledgeWorkers() {
+    const value = Number(($('knowledge-workers') || {}).value || 3);
+    if (!Number.isFinite(value) || value <= 0) throw new Error('并发数必须大于 0');
+    return value;
+}
+
+function selectedMultiTopics() {
+    const select = $('knowledge-multi-topics');
+    return select ? Array.from(select.selectedOptions).map(opt => opt.value).filter(Boolean) : [];
 }
 
 async function loadKnowledgeList() {
@@ -411,6 +445,81 @@ async function createKnowledgeBatch() {
     } catch (e) {
         setStatus('editor-status', e.message, true);
     }
+}
+
+async function createKnowledgeDefaultPlan() {
+    try {
+        const topic = $('knowledge-topic').value.trim();
+        if (!topic) throw new Error('请先选择知识点 Tag');
+        setStatus('editor-status', '正在创建当前知识点默认配额任务...');
+        const data = await api('/api/admin/jobs/knowledge-default-plan', {
+            method: 'POST',
+            body: JSON.stringify({
+                topic,
+                quotas: { '简单': 30, '中等': 20, '困难': 10 },
+                workers: knowledgeWorkers(),
+            }),
+        });
+        state.selectedJobId = data.job?.id || state.selectedJobId;
+        await refreshJobs();
+        setStatus('editor-status', `当前知识点默认配额任务已创建：${data.job?.id || ''}`);
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
+async function previewKnowledgeMultiDefaultPlan() {
+    try {
+        const topics = selectedMultiTopics();
+        if (!topics.length) throw new Error('请先选择至少一个知识点');
+        setStatus('editor-status', `正在预估 ${topics.length} 个知识点...`);
+        const data = await api('/api/admin/jobs/knowledge-multi-default-plan/preview', {
+            method: 'POST',
+            body: JSON.stringify({
+                topics,
+                quotas: { '简单': 30, '中等': 20, '困难': 10 },
+            }),
+        });
+        const missingRows = (data.rows || []).filter(row => Number(row.need || 0) > 0);
+        const detail = missingRows
+            .slice(0, 8)
+            .map(row => `${row.topic}/${row.difficulty} 缺 ${row.need}`)
+            .join('；');
+        $('knowledge-multi-preview').textContent =
+            `预计需要生成 ${data.total_need || 0} 道`
+            + (detail ? `：${detail}${missingRows.length > 8 ? ' ...' : ''}` : '，所选知识点都已达标');
+        setStatus('editor-status', '预估完成');
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
+async function createKnowledgeMultiDefaultPlan() {
+    try {
+        const topics = selectedMultiTopics();
+        if (!topics.length) throw new Error('请先选择至少一个知识点');
+        setStatus('editor-status', `正在创建多知识点默认配额任务：${topics.length} 个知识点...`);
+        const data = await api('/api/admin/jobs/knowledge-multi-default-plan', {
+            method: 'POST',
+            body: JSON.stringify({
+                topics,
+                quotas: { '简单': 30, '中等': 20, '困难': 10 },
+                workers: knowledgeWorkers(),
+            }),
+        });
+        state.selectedJobId = data.job?.id || state.selectedJobId;
+        await refreshJobs();
+        setStatus('editor-status', `多知识点默认配额任务已创建：${data.job?.id || ''}`);
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
+function selectAllKnowledgeTopics() {
+    const select = $('knowledge-multi-topics');
+    if (!select) return;
+    Array.from(select.options).forEach(opt => { opt.selected = true; });
+    setStatus('editor-status', '已全选知识点');
 }
 
 async function createKnowledgeTestcaseBatch() {
@@ -557,6 +666,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     $('knowledge-generate-btn').onclick = generateKnowledge;
     $('knowledge-batch-btn').onclick = createKnowledgeBatch;
     $('knowledge-testcase-batch-btn').onclick = createKnowledgeTestcaseBatch;
+    $('knowledge-default-plan-btn').onclick = createKnowledgeDefaultPlan;
+    $('knowledge-multi-preview-btn').onclick = previewKnowledgeMultiDefaultPlan;
+    $('knowledge-select-all-topics-btn').onclick = selectAllKnowledgeTopics;
+    $('knowledge-multi-default-plan-btn').onclick = createKnowledgeMultiDefaultPlan;
     $('homework-batch-btn').onclick = createHomeworkBatch;
     $('save-item-btn').onclick = saveCurrentItem;
     $('generate-item-btn').onclick = regenerateCurrentItem;

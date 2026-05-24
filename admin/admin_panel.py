@@ -202,6 +202,10 @@ def summarize_job_meta(job: Dict[str, Any]) -> str:
     meta = job.get("meta", {})
     if job.get("type") == "knowledge_batch":
         return f"{meta.get('topic','')} / {meta.get('difficulty','')} / 目标 {meta.get('target_count',0)} 道"
+    if job.get("type") == "knowledge_multi_default_plan":
+        topics = meta.get("topics", [])
+        topic_text = "、".join(topics[:5]) + ("..." if len(topics) > 5 else "")
+        return f"多知识点默认配额 / {len(topics)} 个知识点 / {topic_text}"
     if job.get("type") in {"knowledge_testcase_single", "knowledge_testcase_batch"}:
         return f"{meta.get('topic','全部')} / {meta.get('difficulty','全部难度')} / 补测试点 {meta.get('target_count', meta.get('item_count', 0))} 道"
     if job.get("type") == "homework_batch":
@@ -586,6 +590,23 @@ def normalize_workers(value: Any) -> int:
     return workers
 
 
+def normalize_topic_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        raw_topics = [x.strip() for x in value.replace("，", ",").split(",")]
+    elif isinstance(value, list):
+        raw_topics = [str(x).strip() for x in value]
+    else:
+        raw_topics = []
+    topics: List[str] = []
+    seen = set()
+    for topic in raw_topics:
+        if not topic or topic in seen:
+            continue
+        topics.append(topic)
+        seen.add(topic)
+    return topics
+
+
 def run_knowledge_item_generation(job_id: str, topic: str, difficulty: str, label: str = "") -> Dict[str, Any]:
     prefix = f"{label} " if label else ""
     item = run_with_retry(
@@ -637,6 +658,52 @@ def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], wo
             update_job(job_id, completed=completed, failed=failed)
     if errors:
         raise RuntimeError(f"并发知识点任务失败 {failed} 道：{errors[0]}")
+
+
+def run_multi_knowledge_plan_batch(job_id: str, topics: List[str], quotas: Dict[str, int], workers: int):
+    tasks: List[Dict[str, Any]] = []
+    for topic in topics:
+        for difficulty, target_count in quotas.items():
+            target_count = int(target_count)
+            existing_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
+            need = max(0, target_count - existing_count)
+            append_job_log(job_id, f"{topic}/{difficulty} 当前已有 {existing_count} 道，目标 {target_count} 道，需要补 {need} 道")
+            for i in range(need):
+                tasks.append({
+                    "topic": topic,
+                    "difficulty": difficulty,
+                    "index": i + 1,
+                    "need": need,
+                })
+
+    meta = {**(get_job(job_id).get("meta", {}) if get_job(job_id) else {})}
+    meta.update({"item_count": len(tasks), "workers": workers})
+    update_job(job_id, total=len(tasks), meta=meta)
+    if not tasks:
+        append_job_log(job_id, "无需生成，所有选中知识点均已达到目标数量")
+        return
+
+    append_job_log(job_id, f"开始多知识点并发生成，共 {len(tasks)} 道，并发数 {workers}")
+    completed = 0
+    failed = 0
+    errors: List[str] = []
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = []
+        for seq, task in enumerate(tasks, start=1):
+            label = f"#{seq}/{len(tasks)} {task['topic']}/{task['difficulty']}"
+            futures.append(executor.submit(run_knowledge_item_generation, job_id, task["topic"], task["difficulty"], label))
+        for future in as_completed(futures):
+            try:
+                item = future.result()
+                completed += 1
+                append_job_log(job_id, f"生成成功：{item.get('topic')}/{item.get('difficulty')} / {item.get('id')}")
+            except Exception as e:
+                failed += 1
+                errors.append(str(e))
+                append_job_log(job_id, f"生成失败：{e}")
+            update_job(job_id, completed=completed, failed=failed)
+    if errors:
+        raise RuntimeError(f"多知识点任务失败 {failed} 道：{errors[0]}")
 
 
 def generate_homework_item_for_batch(job_id: str, homework_key: str, problem_index: int, label: str = "") -> Dict[str, Any]:
@@ -835,9 +902,24 @@ ADMIN_EXTRA_SCRIPT = r"""
                 <input id="knowledge-workers" type="number" min="1" value="3" placeholder="并发数">
                 <button id="knowledge-default-plan-btn" class="success">默认配额 30/20/10</button>
             </div>
-            <div class="muted">默认补齐当前知识点：简单 30、中等 20、困难 10；并发数按左侧填写。</div>
+            <select id="knowledge-multi-topics" multiple size="8"></select>
+            <div class="row">
+                <button id="knowledge-multi-preview-btn" class="secondary">预估需生成</button>
+                <button id="knowledge-select-all-topics-btn" class="secondary">全选知识点</button>
+                <button id="knowledge-multi-default-plan-btn" class="warn">批量默认配额</button>
+            </div>
+            <div id="knowledge-multi-preview" class="muted"></div>
+            <div class="muted">默认补齐：简单 30、中等 20、困难 10。上方按钮只补当前知识点；下方多选后可一键排队多个知识点。</div>
         `;
         box.appendChild(wrap);
+        const sourceSelect = $('knowledge-topic');
+        const multiSelect = $('knowledge-multi-topics');
+        if (sourceSelect && multiSelect) {
+            multiSelect.innerHTML = Array.from(sourceSelect.options)
+                .filter(opt => opt.value)
+                .map(opt => `<option value="${opt.value}">${opt.textContent}</option>`)
+                .join('');
+        }
         $('knowledge-default-plan-btn').onclick = async () => {
             try {
                 const topic = $('knowledge-topic').value.trim();
@@ -852,6 +934,46 @@ ADMIN_EXTRA_SCRIPT = r"""
                     }),
                 });
                 status(`默认配额任务已创建：${data.job?.id || ''}`);
+            } catch (e) { status(e.message, true); }
+        };
+        $('knowledge-select-all-topics-btn').onclick = () => {
+            Array.from($('knowledge-multi-topics').options).forEach(opt => { opt.selected = true; });
+            status('已全选知识点');
+        };
+        $('knowledge-multi-preview-btn').onclick = async () => {
+            try {
+                const topics = Array.from($('knowledge-multi-topics').selectedOptions).map(opt => opt.value).filter(Boolean);
+                if (!topics.length) throw new Error('请先在多选框中选择知识点');
+                const data = await adminExtraApi('/api/admin/jobs/knowledge-multi-default-plan/preview', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        topics,
+                        quotas: { '简单': 30, '中等': 20, '困难': 10 },
+                    }),
+                });
+                const detail = (data.rows || [])
+                    .filter(row => row.need > 0)
+                    .slice(0, 8)
+                    .map(row => `${row.topic}/${row.difficulty} 缺 ${row.need}`)
+                    .join('；');
+                $('knowledge-multi-preview').textContent = `预计需要生成 ${data.total_need || 0} 道` + (detail ? `：${detail}${(data.rows || []).filter(row => row.need > 0).length > 8 ? ' ...' : ''}` : '');
+                status('预估完成');
+            } catch (e) { status(e.message, true); }
+        };
+        $('knowledge-multi-default-plan-btn').onclick = async () => {
+            try {
+                const topics = Array.from($('knowledge-multi-topics').selectedOptions).map(opt => opt.value).filter(Boolean);
+                if (!topics.length) throw new Error('请先在多选框中选择知识点');
+                status(`正在创建多知识点默认配额任务：${topics.length} 个知识点...`);
+                const data = await adminExtraApi('/api/admin/jobs/knowledge-multi-default-plan', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        topics,
+                        quotas: { '简单': 30, '中等': 20, '困难': 10 },
+                        workers: workersValue('knowledge-workers'),
+                    }),
+                });
+                status(`多知识点默认配额任务已创建：${data.job?.id || ''}`);
             } catch (e) { status(e.message, true); }
         };
     }
@@ -1282,6 +1404,59 @@ def create_knowledge_default_plan():
         meta={"topic": topic, "quotas": normalized_quotas, "workers": workers},
     )
     run_batch_job(job, lambda job_id: run_knowledge_plan_batch(job_id, topic, normalized_quotas, workers))
+    return jsonify({"job": serialize_job(job)})
+
+
+@admin_bp.route("/api/admin/jobs/knowledge-multi-default-plan/preview", methods=["POST"])
+@admin_required
+def preview_knowledge_multi_default_plan():
+    data = request.json or {}
+    topics = normalize_topic_list(data.get("topics", []))
+    quotas = data.get("quotas") or DEFAULT_KNOWLEDGE_PLAN
+    if not topics:
+        return jsonify({"error": "缺少 topics"}), 400
+    normalized_quotas = {str(k): int(v) for k, v in quotas.items() if int(v) >= 0}
+    rows = []
+    total_need = 0
+    for topic in topics:
+        for difficulty, target_count in normalized_quotas.items():
+            existing_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
+            need = max(0, int(target_count) - existing_count)
+            total_need += need
+            rows.append({
+                "topic": topic,
+                "difficulty": difficulty,
+                "target_count": int(target_count),
+                "existing_count": existing_count,
+                "need": need,
+            })
+    return jsonify({"topics": topics, "quotas": normalized_quotas, "rows": rows, "total_need": total_need})
+
+
+@admin_bp.route("/api/admin/jobs/knowledge-multi-default-plan", methods=["POST"])
+@admin_required
+def create_knowledge_multi_default_plan():
+    if BATCH_STATE["current_job_id"]:
+        return jsonify({"error": "当前已有批处理任务在运行"}), 409
+
+    data = request.json or {}
+    topics = normalize_topic_list(data.get("topics", []))
+    quotas = data.get("quotas") or DEFAULT_KNOWLEDGE_PLAN
+    workers = normalize_workers(data.get("workers", 3))
+    if not topics:
+        return jsonify({"error": "缺少 topics"}), 400
+    normalized_quotas = {str(k): int(v) for k, v in quotas.items() if int(v) >= 0}
+    if not normalized_quotas:
+        return jsonify({"error": "缺少有效 quotas"}), 400
+
+    topic_preview = "、".join(topics[:6]) + ("..." if len(topics) > 6 else "")
+    job = create_job(
+        job_type="knowledge_multi_default_plan",
+        scope=f"多知识点默认配额生成：{len(topics)} 个知识点 / {topic_preview}",
+        total=0,
+        meta={"topics": topics, "quotas": normalized_quotas, "workers": workers},
+    )
+    run_batch_job(job, lambda job_id: run_multi_knowledge_plan_batch(job_id, topics, normalized_quotas, workers))
     return jsonify({"job": serialize_job(job)})
 
 

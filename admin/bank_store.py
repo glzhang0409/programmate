@@ -235,6 +235,10 @@ def row_to_item(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
             item = {}
     except Exception:
         item = {}
+    # ``raw_json`` is an internal persistence snapshot.  Do not return it to
+    # API callers; otherwise editing/saving an item can recursively embed prior
+    # snapshots and make single-item responses grow to megabytes.
+    item.pop("raw_json", None)
     item.update({
         "id": row["external_id"],
         "topic": row["topic"],
@@ -278,6 +282,8 @@ def row_to_item(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def upsert_problem(item: Dict[str, Any], source_type: str = "knowledge") -> Dict[str, Any]:
+    item = dict(item)
+    item.pop("raw_json", None)
     row = item_to_row(item, source_type)
     now = utc_now()
     with _DB_LOCK, connect() as conn:
@@ -356,6 +362,66 @@ def list_problems(source_type: Optional[str] = None, topic: str = "", difficulty
         return [row_to_item(conn, row) for row in conn.execute(sql, params).fetchall()]
 
 
+def list_problem_summaries(source_type: Optional[str] = None, topic: str = "", difficulty: str = "") -> List[Dict[str, Any]]:
+    """Return lightweight rows for admin list views.
+
+    This intentionally does not call ``row_to_item()`` because list pages only
+    need metadata.  Loading full items expands modules and test cases for every
+    row, which is slow for large knowledge banks.
+    """
+    clauses = ["status != 'disabled'"]
+    params: List[Any] = []
+    if source_type:
+        clauses.append("source_type=?")
+        params.append(source_type)
+    if topic:
+        clauses.append("topic=?")
+        params.append(topic)
+    if difficulty:
+        clauses.append("difficulty=?")
+        params.append(difficulty)
+    sql = """
+        SELECT
+            id,
+            external_id,
+            source_type,
+            topic,
+            difficulty,
+            title,
+            problem_text,
+            evaluation_mode,
+            homework_key,
+            homework_name,
+            problem_index,
+            (
+                SELECT COUNT(1)
+                FROM problem_test_cases
+                WHERE problem_test_cases.problem_id = problem_templates.id
+            ) AS test_case_count
+        FROM problem_templates
+        WHERE {where}
+        ORDER BY updated_at DESC, id DESC
+    """.format(where=" AND ".join(clauses))
+    with connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+        return [
+            {
+                "id": row["external_id"],
+                "source_type": row["source_type"],
+                "topic": row["topic"],
+                "difficulty": row["difficulty"],
+                "title": row["title"],
+                "problem": row["problem_text"],
+                "evaluation_mode": row["evaluation_mode"],
+                "homework_key": row["homework_key"],
+                "homework_name": row["homework_name"],
+                "problem_index": row["problem_index"],
+                "test_case_count": int(row["test_case_count"] or 0),
+            }
+            for row in rows
+        ]
+
+
 def get_random_problem(
     source_type: Optional[str] = None,
     topics: Optional[List[str]] = None,
@@ -410,6 +476,47 @@ def get_problem(external_id: str) -> Optional[Dict[str, Any]]:
         return row_to_item(conn, row) if row else None
 
 
+def shrink_large_test_cases(limit: int = 2000) -> int:
+    """Trim oversized generated test-case blobs for admin/UI usability.
+
+    A few LLM-generated stress tests can be close to 1MB per field.  They make
+    the admin detail modal and student Redis payloads unnecessarily huge.  Keep
+    the row and mark the truncation in description so it is obvious in admin.
+    """
+    limit = int(limit)
+    changed = 0
+    with _DB_LOCK, connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, input, expected_output, description
+            FROM problem_test_cases
+            WHERE length(input) > ? OR length(expected_output) > ?
+            """,
+            (limit, limit),
+        ).fetchall()
+        for row in rows:
+            original_input = row["input"] or ""
+            original_output = row["expected_output"] or ""
+            new_input = original_input
+            new_output = original_output
+            notes: List[str] = []
+            if len(original_input) > limit:
+                new_input = original_input[:limit] + "\n... [truncated oversized generated input]"
+                notes.append(f"input truncated from {len(original_input)} chars")
+            if len(original_output) > limit:
+                new_output = original_output[:limit] + "\n... [truncated oversized generated output]"
+                notes.append(f"output truncated from {len(original_output)} chars")
+            desc = row["description"] or ""
+            if notes and "truncated oversized generated" not in desc:
+                desc = (desc + "\n" if desc else "") + "; ".join(notes)
+            conn.execute(
+                "UPDATE problem_test_cases SET input=?, expected_output=?, description=? WHERE id=?",
+                (new_input, new_output, desc, row["id"]),
+            )
+            changed += 1
+    return changed
+
+
 def get_homework_problem(homework_key: str, problem_index: int) -> Optional[Dict[str, Any]]:
     with connect() as conn:
         row = conn.execute(
@@ -423,11 +530,21 @@ def list_homework_generated() -> List[Dict[str, Any]]:
     return list_problems(source_type="homework")
 
 
-def count_problems(source_type: Optional[str] = None) -> int:
+def count_problems(source_type: Optional[str] = None, topic: str = "", difficulty: str = "") -> int:
+    clauses = ["status != 'disabled'"]
+    params: List[Any] = []
+    if source_type:
+        clauses.append("source_type=?")
+        params.append(source_type)
+    if topic:
+        clauses.append("topic=?")
+        params.append(topic)
+    if difficulty:
+        clauses.append("difficulty=?")
+        params.append(difficulty)
+    sql = "SELECT COUNT(*) FROM problem_templates WHERE " + " AND ".join(clauses)
     with connect() as conn:
-        if source_type:
-            return int(conn.execute("SELECT COUNT(*) FROM problem_templates WHERE source_type=?", (source_type,)).fetchone()[0])
-        return int(conn.execute("SELECT COUNT(*) FROM problem_templates").fetchone()[0])
+        return int(conn.execute(sql, params).fetchone()[0])
 
 
 def save_job(job: Dict[str, Any]) -> None:

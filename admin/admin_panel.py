@@ -603,11 +603,10 @@ def run_knowledge_item_generation(job_id: str, topic: str, difficulty: str, labe
 
 
 def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], workers: int):
-    bank = load_knowledge_bank()
     tasks: List[Dict[str, Any]] = []
     for difficulty, target_count in quotas.items():
         target_count = int(target_count)
-        existing_count = len([x for x in bank if x.get("topic") == topic and x.get("difficulty") == difficulty])
+        existing_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
         need = max(0, target_count - existing_count)
         append_job_log(job_id, f"{topic}/{difficulty} 当前已有 {existing_count} 道，目标 {target_count} 道，需要补 {need} 道")
         for i in range(need):
@@ -668,8 +667,7 @@ def collect_missing_homework_items(scope: str = "all", homework_key: str = "") -
 
 
 def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: int):
-    existing_items = [x for x in load_knowledge_bank() if x.get("topic") == topic and x.get("difficulty") == difficulty]
-    current_count = len(existing_items)
+    current_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
     need = max(0, target_count - current_count)
     append_job_log(job_id, f"当前已有 {current_count} 道，目标 {target_count} 道，需要补 {need} 道")
     update_job(job_id, total=need, meta={**get_job(job_id).get("meta", {}), "current_count": current_count})
@@ -999,11 +997,9 @@ def test_admin_settings():
 @admin_required
 def admin_summary():
     homework_data = load_homework_data()
-    knowledge_bank = load_knowledge_bank()
-    homework_bank = load_homework_bank()
     return jsonify({
-        "knowledge_count": len(knowledge_bank),
-        "homework_generated_count": len(homework_bank),
+        "knowledge_count": bank_store.count_problems(source_type="knowledge"),
+        "homework_generated_count": bank_store.count_problems(source_type="homework"),
         "current_job_id": BATCH_STATE["current_job_id"],
         "knowledge_topics": KNOWLEDGE_TOPIC_ORDER,
         "homework_catalog": [
@@ -1022,11 +1018,7 @@ def admin_summary():
 def knowledge_list():
     topic = request.args.get("topic", "").strip()
     difficulty = request.args.get("difficulty", "").strip()
-    items = load_knowledge_bank()
-    if topic:
-        items = [x for x in items if x.get("topic", "") == topic]
-    if difficulty:
-        items = [x for x in items if x.get("difficulty", "") == difficulty]
+    items = bank_store.list_problem_summaries(source_type="knowledge", topic=topic, difficulty=difficulty)
     simplified = [
         {
             "id": item.get("id"),
@@ -1034,8 +1026,8 @@ def knowledge_list():
             "difficulty": item.get("difficulty", ""),
             "title": (item.get("problem", "").splitlines()[0] or "").replace("#", "").strip()[:80] if item.get("problem") else "",
             "preview": next((line.strip() for line in item.get("problem", "").splitlines() if line.strip() and not line.strip().startswith("#")), "")[:120],
-            "has_test_cases": bool(normalize_test_cases(item.get("test_cases", []))),
-            "test_case_count": len(normalize_test_cases(item.get("test_cases", []))),
+            "has_test_cases": int(item.get("test_case_count", 0) or 0) > 0,
+            "test_case_count": int(item.get("test_case_count", 0) or 0),
             "evaluation_mode": item.get("evaluation_mode", "ai"),
         }
         for item in items
@@ -1209,7 +1201,7 @@ def create_knowledge_batch():
     if not topic or not difficulty or target_count <= 0:
         return jsonify({"error": "缺少 topic/difficulty/target_count"}), 400
 
-    existing_count = len([x for x in load_knowledge_bank() if x.get("topic") == topic and x.get("difficulty") == difficulty])
+    existing_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
     job = create_job(
         job_type="knowledge_batch",
         scope=f"知识点题批量生成：{topic}/{difficulty}",
@@ -1236,13 +1228,16 @@ def create_knowledge_testcase_batch():
     difficulty = data.get("difficulty", "").strip()
     force = bool(data.get("force", False))
 
-    items = load_knowledge_bank()
-    if topic:
-        items = [x for x in items if x.get("topic", "") == topic]
-    if difficulty:
-        items = [x for x in items if x.get("difficulty", "") == difficulty]
-    if not force:
-        items = [x for x in items if not normalize_test_cases(x.get("test_cases", []))]
+    if force:
+        summaries = bank_store.list_problem_summaries(source_type="knowledge", topic=topic, difficulty=difficulty)
+    else:
+        summaries = [
+            item
+            for item in bank_store.list_problem_summaries(source_type="knowledge", topic=topic, difficulty=difficulty)
+            if int(item.get("test_case_count", 0) or 0) == 0
+        ]
+    items = [find_knowledge_item(str(item.get("id", ""))) for item in summaries]
+    items = [item for item in items if item]
 
     if not items:
         return jsonify({"error": "没有需要生成测试点的题目"}), 400

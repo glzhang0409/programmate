@@ -247,6 +247,23 @@ async function refreshJobs() {
     }
 }
 
+async function cancelJob(jobId = null) {
+    try {
+        if (jobId && !confirm(`确定要停止任务 ${jobId} 吗？`)) return;
+        if (!jobId && !confirm('确定要强制停止当前运行任务吗？')) return;
+        setStatus('editor-status', '正在请求停止任务...');
+        const data = await api('/api/admin/jobs/cancel', {
+            method: 'POST',
+            body: JSON.stringify(jobId ? { job_id: jobId } : {}),
+        });
+        state.selectedJobId = data.job?.id || state.selectedJobId;
+        await refreshJobs();
+        setStatus('editor-status', data.message || '已请求停止任务');
+    } catch (e) {
+        setStatus('editor-status', e.message, true);
+    }
+}
+
 function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(refreshJobs, 3000);
@@ -671,6 +688,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     $('knowledge-select-all-topics-btn').onclick = selectAllKnowledgeTopics;
     $('knowledge-multi-default-plan-btn').onclick = createKnowledgeMultiDefaultPlan;
     $('homework-batch-btn').onclick = createHomeworkBatch;
+    $('cancel-current-job-btn').onclick = () => cancelJob(null);
+    $('cancel-selected-job-btn').onclick = () => {
+        if (!state.selectedJobId) {
+            setStatus('editor-status', '请先在任务列表中选中一个任务', true);
+            return;
+        }
+        cancelJob(state.selectedJobId);
+    };
     $('save-item-btn').onclick = saveCurrentItem;
     $('generate-item-btn').onclick = regenerateCurrentItem;
     $('generate-testcases-btn').onclick = generateCurrentKnowledgeTestcases;

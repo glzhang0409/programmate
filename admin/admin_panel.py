@@ -182,6 +182,20 @@ def update_job(job_id: str, **fields) -> Optional[Dict[str, Any]]:
         return job
 
 
+class JobCancelled(RuntimeError):
+    pass
+
+
+def is_job_cancelled(job_id: str) -> bool:
+    job = get_job(job_id)
+    return bool(job and job.get("cancel_requested"))
+
+
+def check_job_cancelled(job_id: str) -> None:
+    if is_job_cancelled(job_id):
+        raise JobCancelled("任务已被手动取消")
+
+
 def serialize_job(job: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": job.get("id"),
@@ -194,6 +208,7 @@ def serialize_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "total": job.get("total", 0),
         "completed": job.get("completed", 0),
         "failed": job.get("failed", 0),
+        "cancel_requested": bool(job.get("cancel_requested")),
         "meta": job.get("meta", {}),
     }
 
@@ -233,6 +248,7 @@ def create_job(job_type: str, scope: str, total: int, meta: Dict[str, Any]) -> D
         "total": total,
         "completed": 0,
         "failed": 0,
+        "cancel_requested": False,
         "meta": meta,
     }
     with BATCH_STATE["lock"]:
@@ -551,8 +567,15 @@ def run_batch_job(job: Dict[str, Any], runner):
         append_job_log(job_id, "任务开始执行")
         try:
             runner(job_id)
-            update_job(job_id, status="completed", finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
-            append_job_log(job_id, "任务执行完成")
+            job = get_job(job_id)
+            if job and job.get("status") == "cancelled":
+                append_job_log(job_id, "任务已取消")
+            else:
+                update_job(job_id, status="completed", finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+                append_job_log(job_id, "任务执行完成")
+        except JobCancelled as e:
+            update_job(job_id, status="cancelled", finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+            append_job_log(job_id, str(e))
         except Exception as e:
             update_job(job_id, status="failed", finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             append_job_log(job_id, f"任务失败：{e}")
@@ -568,11 +591,13 @@ def run_batch_job(job: Dict[str, Any], runner):
 def run_with_retry(job_id: str, action_name: str, func, retries: int = DEFAULT_JOB_RETRIES):
     last_error = None
     for attempt in range(1, retries + 1):
+        check_job_cancelled(job_id)
         try:
             if attempt > 1:
                 append_job_log(job_id, f"{action_name} 第 {attempt}/{retries} 次尝试")
             return func()
         except Exception as e:
+            check_job_cancelled(job_id)
             last_error = e
             append_job_log(job_id, f"{action_name} 失败：{e}")
             if attempt < retries:
@@ -608,6 +633,7 @@ def normalize_topic_list(value: Any) -> List[str]:
 
 
 def run_knowledge_item_generation(job_id: str, topic: str, difficulty: str, label: str = "") -> Dict[str, Any]:
+    check_job_cancelled(job_id)
     prefix = f"{label} " if label else ""
     item = run_with_retry(
         job_id,
@@ -619,11 +645,13 @@ def run_knowledge_item_generation(job_id: str, topic: str, difficulty: str, labe
         f"{prefix}测试点生成 {item.get('id', topic)}",
         lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[{prefix}测试点] {msg}")),
     )
+    check_job_cancelled(job_id)
     upsert_knowledge_item(item)
     return item
 
 
 def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], workers: int):
+    check_job_cancelled(job_id)
     tasks: List[Dict[str, Any]] = []
     for difficulty, target_count in quotas.items():
         target_count = int(target_count)
@@ -644,9 +672,13 @@ def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], wo
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = []
         for seq, task in enumerate(tasks, start=1):
+            check_job_cancelled(job_id)
             label = f"#{seq}/{len(tasks)}"
             futures.append(executor.submit(run_knowledge_item_generation, job_id, task["topic"], task["difficulty"], label))
         for future in as_completed(futures):
+            if is_job_cancelled(job_id):
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise JobCancelled("任务已被手动取消")
             try:
                 item = future.result()
                 completed += 1
@@ -661,6 +693,7 @@ def run_knowledge_plan_batch(job_id: str, topic: str, quotas: Dict[str, int], wo
 
 
 def run_multi_knowledge_plan_batch(job_id: str, topics: List[str], quotas: Dict[str, int], workers: int):
+    check_job_cancelled(job_id)
     tasks: List[Dict[str, Any]] = []
     for topic in topics:
         for difficulty, target_count in quotas.items():
@@ -690,9 +723,13 @@ def run_multi_knowledge_plan_batch(job_id: str, topics: List[str], quotas: Dict[
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = []
         for seq, task in enumerate(tasks, start=1):
+            check_job_cancelled(job_id)
             label = f"#{seq}/{len(tasks)} {task['topic']}/{task['difficulty']}"
             futures.append(executor.submit(run_knowledge_item_generation, job_id, task["topic"], task["difficulty"], label))
         for future in as_completed(futures):
+            if is_job_cancelled(job_id):
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise JobCancelled("任务已被手动取消")
             try:
                 item = future.result()
                 completed += 1
@@ -707,12 +744,14 @@ def run_multi_knowledge_plan_batch(job_id: str, topics: List[str], quotas: Dict[
 
 
 def generate_homework_item_for_batch(job_id: str, homework_key: str, problem_index: int, label: str = "") -> Dict[str, Any]:
+    check_job_cancelled(job_id)
     prefix = f"{label} " if label else ""
     result = run_with_retry(
         job_id,
         f"{prefix}作业题生成 {homework_key}/#{problem_index + 1}",
         lambda: generate_homework_pipeline(homework_key, problem_index, logger=lambda msg: append_job_log(job_id, f"[{prefix}作业流水线] {msg}")),
     )
+    check_job_cancelled(job_id)
     upsert_homework_item(result)
     return result
 
@@ -734,6 +773,7 @@ def collect_missing_homework_items(scope: str = "all", homework_key: str = "") -
 
 
 def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: int):
+    check_job_cancelled(job_id)
     current_count = bank_store.count_problems(source_type="knowledge", topic=topic, difficulty=difficulty)
     need = max(0, target_count - current_count)
     append_job_log(job_id, f"当前已有 {current_count} 道，目标 {target_count} 道，需要补 {need} 道")
@@ -745,6 +785,7 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
     completed = 0
     failed = 0
     for i in range(need):
+        check_job_cancelled(job_id)
         append_job_log(job_id, f"开始生成第 {i + 1}/{need} 道")
         try:
             item = run_with_retry(
@@ -757,10 +798,13 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
                 f"测试点生成 {item.get('id', topic)}",
                 lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
             )
+            check_job_cancelled(job_id)
             upsert_knowledge_item(item)
             completed += 1
             update_job(job_id, completed=completed, failed=failed)
             append_job_log(job_id, f"生成成功：{item.get('id')}")
+        except JobCancelled:
+            raise
         except Exception as e:
             failed += 1
             update_job(job_id, completed=completed, failed=failed)
@@ -769,6 +813,7 @@ def run_knowledge_batch(job_id: str, topic: str, difficulty: str, target_count: 
 
 
 def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]], workers: int = 1):
+    check_job_cancelled(job_id)
     total = len(homework_items)
     update_job(job_id, total=total, meta={**(get_job(job_id).get("meta", {}) if get_job(job_id) else {}), "workers": workers})
     completed = 0
@@ -778,12 +823,16 @@ def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]], worker
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = []
         for idx, item in enumerate(homework_items, start=1):
+            check_job_cancelled(job_id)
             hk = item["homework_key"]
             pi = int(item["problem_index"])
             label = f"#{idx}/{total}"
             append_job_log(job_id, f"提交生成：{hk} / 第 {pi + 1} 题")
             futures.append(executor.submit(generate_homework_item_for_batch, job_id, hk, pi, label))
         for future in as_completed(futures):
+            if is_job_cancelled(job_id):
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise JobCancelled("任务已被手动取消")
             try:
                 result = future.result()
                 completed += 1
@@ -798,6 +847,7 @@ def run_homework_batch(job_id: str, homework_items: List[Dict[str, Any]], worker
 
 
 def run_single_knowledge_job(job_id: str, topic: str, difficulty: str):
+    check_job_cancelled(job_id)
     update_job(job_id, total=1)
     append_job_log(job_id, "开始执行单题知识点生成")
     item = run_with_retry(
@@ -810,12 +860,14 @@ def run_single_knowledge_job(job_id: str, topic: str, difficulty: str):
         f"单题测试点生成 {item.get('id', topic)}",
         lambda: ensure_knowledge_item_test_cases(item, force=True, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
     )
+    check_job_cancelled(job_id)
     upsert_knowledge_item(item)
     update_job(job_id, completed=1)
     append_job_log(job_id, f"生成成功：{item.get('id')}")
 
 
 def run_single_knowledge_testcase_job(job_id: str, item_id: str, force: bool = True):
+    check_job_cancelled(job_id)
     update_job(job_id, total=1)
     item = find_knowledge_item(item_id)
     if not item:
@@ -826,17 +878,20 @@ def run_single_knowledge_testcase_job(job_id: str, item_id: str, force: bool = T
         f"测试点生成 {item_id}",
         lambda: ensure_knowledge_item_test_cases(item, force=force, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
     )
+    check_job_cancelled(job_id)
     upsert_knowledge_item(item)
     update_job(job_id, completed=1)
     append_job_log(job_id, f"测试点生成成功：{item_id}")
 
 
 def run_knowledge_testcase_batch(job_id: str, items: List[Dict[str, Any]], force: bool = False):
+    check_job_cancelled(job_id)
     total = len(items)
     update_job(job_id, total=total)
     completed = 0
     failed = 0
     for idx, item in enumerate(items, start=1):
+        check_job_cancelled(job_id)
         item_id = item.get("id", "")
         append_job_log(job_id, f"开始处理第 {idx}/{total} 题：{item_id}")
         try:
@@ -845,10 +900,13 @@ def run_knowledge_testcase_batch(job_id: str, items: List[Dict[str, Any]], force
                 f"批量测试点生成 {item_id}",
                 lambda: ensure_knowledge_item_test_cases(item, force=force, logger=lambda msg: append_job_log(job_id, f"[测试点] {msg}")),
             )
+            check_job_cancelled(job_id)
             upsert_knowledge_item(item)
             completed += 1
             update_job(job_id, completed=completed, failed=failed)
             append_job_log(job_id, f"测试点生成成功：{item_id}")
+        except JobCancelled:
+            raise
         except Exception as e:
             failed += 1
             update_job(job_id, completed=completed, failed=failed)
@@ -857,9 +915,11 @@ def run_knowledge_testcase_batch(job_id: str, items: List[Dict[str, Any]], force
 
 
 def run_single_homework_job(job_id: str, homework_key: str, problem_index: int):
+    check_job_cancelled(job_id)
     update_job(job_id, total=1)
     append_job_log(job_id, "开始执行单题作业生成")
     item = generate_homework_pipeline(homework_key, int(problem_index), logger=lambda msg: append_job_log(job_id, f"[作业流水线] {msg}"))
+    check_job_cancelled(job_id)
     upsert_homework_item(item)
     update_job(job_id, completed=1)
     append_job_log(job_id, f"生成成功：{homework_key}/第{int(problem_index)+1}题")
@@ -1301,6 +1361,25 @@ def list_jobs():
     jobs = [serialize_job(job) for job in BATCH_STATE["jobs"][:50]]
     current_job = serialize_job(get_job(BATCH_STATE["current_job_id"])) if BATCH_STATE["current_job_id"] else None
     return jsonify({"current_job": current_job, "jobs": jobs})
+
+
+@admin_bp.route("/api/admin/jobs/cancel", methods=["POST"])
+@admin_required
+def cancel_job():
+    data = request.json or {}
+    job_id = data.get("job_id") or BATCH_STATE["current_job_id"]
+    if not job_id:
+        return jsonify({"error": "缺少 job_id，且当前没有运行中的任务"}), 400
+
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    if job.get("status") in {"completed", "failed", "cancelled", "interrupted"}:
+        return jsonify({"job": serialize_job(job), "message": f"任务已是 {job.get('status')} 状态"})
+
+    update_job(job_id, cancel_requested=True, status="cancelling")
+    append_job_log(job_id, "收到手动取消请求；当前正在执行的单次请求结束后将停止后续队列")
+    return jsonify({"job": serialize_job(get_job(job_id)), "message": "已请求取消任务"})
 
 
 @admin_bp.route("/api/admin/jobs/logs", methods=["GET"])

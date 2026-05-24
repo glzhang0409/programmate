@@ -356,6 +356,54 @@ def list_problems(source_type: Optional[str] = None, topic: str = "", difficulty
         return [row_to_item(conn, row) for row in conn.execute(sql, params).fetchall()]
 
 
+def get_random_problem(
+    source_type: Optional[str] = None,
+    topics: Optional[List[str]] = None,
+    topic: str = "",
+    difficulty: str = "",
+    require_ready: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Return one random problem matching filters without materializing the whole bank.
+
+    ``list_problems(source_type="knowledge")`` expands every row through
+    ``row_to_item()``, which also loads modules and test cases.  The student
+    page only needs one question, so querying a single candidate avoids a slow
+    full-bank scan on every knowledge-point click.
+    """
+    clauses = ["status != 'disabled'", "problem_text != ''"]
+    params: List[Any] = []
+    if source_type:
+        clauses.append("source_type=?")
+        params.append(source_type)
+
+    selected_topics = [str(t) for t in (topics or []) if str(t or "").strip()]
+    if topic and not selected_topics:
+        selected_topics = [topic]
+    if selected_topics:
+        placeholders = ",".join("?" for _ in selected_topics)
+        clauses.append(f"topic IN ({placeholders})")
+        params.extend(selected_topics)
+
+    if difficulty:
+        clauses.append("difficulty=?")
+        params.append(difficulty)
+
+    if require_ready:
+        clauses.append("standard_answer != ''")
+        clauses.append(
+            "EXISTS (SELECT 1 FROM problem_modules WHERE problem_modules.problem_id = problem_templates.id)"
+        )
+
+    sql = (
+        "SELECT * FROM problem_templates WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY RANDOM() LIMIT 1"
+    )
+    with connect() as conn:
+        row = conn.execute(sql, params).fetchone()
+        return row_to_item(conn, row) if row else None
+
+
 def get_problem(external_id: str) -> Optional[Dict[str, Any]]:
     with connect() as conn:
         row = conn.execute("SELECT * FROM problem_templates WHERE external_id=?", (external_id,)).fetchone()

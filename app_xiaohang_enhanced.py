@@ -205,19 +205,60 @@ def choose_local_problem(topics, difficulty, language='C'):
     if language != 'C':
         return None
 
+    requested_topics = [topic for topic in (topics or []) if topic]
+    try:
+        # Fast path for the student page: fetch one matching row from SQLite.
+        # Loading the entire knowledge bank expands modules/test cases for every
+        # problem and costs ~10s once the bank has a few hundred rows.
+        problem = bank_store.get_random_problem(
+            source_type="knowledge",
+            topics=requested_topics,
+            difficulty=difficulty,
+            require_ready=True,
+        )
+        if problem:
+            return problem
+
+        # If the selected difficulty is missing, keep the same topic and relax
+        # difficulty rather than falling back to LLM generation.
+        if requested_topics:
+            problem = bank_store.get_random_problem(
+                source_type="knowledge",
+                topics=requested_topics,
+                require_ready=True,
+            )
+            if problem:
+                return problem
+
+        # Last local fallback: allow incomplete rows before using the model.
+        problem = bank_store.get_random_problem(
+            source_type="knowledge",
+            topics=requested_topics,
+            difficulty=difficulty,
+        )
+        if problem:
+            return problem
+        if requested_topics:
+            return bank_store.get_random_problem(
+                source_type="knowledge",
+                topics=requested_topics,
+            )
+        return None
+    except Exception as e:
+        print(f"[LocalBank] 快速选题失败，回退到全量题库: {e}")
+
     items = load_local_problem_bank()
     if not items:
         return None
 
-    requested_topics = set(topics or [])
+    requested_topic_set = set(requested_topics)
     candidates = []
 
     for item in items:
         item_topic = item.get('topic')
         item_difficulty = item.get('difficulty')
-        modules = item.get('modules') or {}
 
-        if requested_topics and item_topic not in requested_topics:
+        if requested_topic_set and item_topic not in requested_topic_set:
             continue
         if difficulty and item_difficulty != difficulty:
             continue
@@ -226,9 +267,9 @@ def choose_local_problem(topics, difficulty, language='C'):
 
         candidates.append(item)
 
-    if not candidates and requested_topics:
+    if not candidates and requested_topic_set:
         for item in items:
-            if item.get('topic') in requested_topics and item.get('problem'):
+            if item.get('topic') in requested_topic_set and item.get('problem'):
                 candidates.append(item)
 
     if not candidates:

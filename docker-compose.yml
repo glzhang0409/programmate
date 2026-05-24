@@ -35,6 +35,7 @@ services:
       - ./generator_kit:/app/generator_kit:ro
       - ./xiaohang_integration:/app/xiaohang_integration:ro
       - ./app_pregenerator:/app/app_pregenerator:ro
+      - ./admin:/app/admin:ro
       - ./data:/data
     networks:
       - ai-assistant-network

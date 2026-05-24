@@ -28,7 +28,7 @@ RUN echo "deb https://mirrors.aliyun.com/debian/ trixie main" > /etc/apt/sources
     echo "deb https://mirrors.aliyun.com/debian-security/ trixie-security main" >> /etc/apt/sources.list && \
     echo "deb https://mirrors.aliyun.com/debian/ trixie-updates main" >> /etc/apt/sources.list && \
     apt-get update && \
-    apt-get install -y build-essential && \
+    apt-get install -y build-essential nodejs && \
     rm -rf /var/lib/apt/lists/*
 
 # 安装 Python 依赖

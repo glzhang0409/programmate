@@ -1,0 +1,14 @@
+flask==2.3.3
+flask-cors==4.0.0
+flask-session==0.5.0
+redis==4.6.0
+requests==2.32.3
+langchain==0.0.350
+numpy==1.26.4
+pandas==2.1.4
+python-dotenv==1.0.0
+openpyxl==3.1.2
+openai>=1.0.0
+flask-sqlalchemy==3.1.1
+pymysql==1.1.0
+PyJWT>=2.8.0

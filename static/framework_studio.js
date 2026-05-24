@@ -160,7 +160,7 @@ const FrameworkStudio = {
         const cardId = this.generateCardId();
         const cardData = {
             id: cardId,
-            layer: data.level || 0,
+            layer: parseInt(data.level) || 0,
             name: data.parentProblem || '主问题',
             controlType: 'sequence',
             ipo: data.overallIPO || {},

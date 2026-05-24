@@ -17,8 +17,52 @@ const WEEKLY_KNOWLEDGE_GROUPS = [
     { week: '第8-10周', topics: ['树', '二叉树', '二叉搜索树', 'AVL', '堆'] },
     { week: '第11-13周', topics: ['图', 'DFS', 'BFS', '最小生成树', '最短路'] },
     { week: '第14周', topics: ['查找', 'B树', '哈希表', '散列表'] },
-    { week: '第15-16周', topics: ['排序', '堆'] }
+    { week: '第15-16周', topics: ['排序', '堆'] },
+    { week: '测试专区', topics: ['真实星链问题'] }
 ];
+
+// ==================== 测试知识点：真实星链问题（固定题目） ====================
+const STARLINK_PROBLEM_CONTENT = `## 真实星链问题 —— 分布式并行排序
+
+---
+
+### 【题目背景】
+
+在类似"星链"的低轨卫星互联网场景中，系统面临着极端的并发业务挑战。假设现有一个由 $S = 10{,}000$ 颗卫星组成的分布式网络，全球有 $N = 1{,}000{,}000$ 个用户并发发起网络接入和带宽申请请求。系统需要对这些请求进行 **全局优先级排序**，以实现合理的并发调度。
+
+---
+
+### 【题目描述】
+
+每个卫星节点 $i$ 初始接收到由其覆盖范围内的用户发来的请求列表 $L_i$（每个节点的列表长度不一，但全网总请求数为 $N$）。每个请求由以下数据结构表示：
+
+\`\`\`java
+class Request {
+    String userId;     // 用户ID
+    int priority;      // 业务优先级 (1-100，数值越大优先级越高，如紧急救援为100，普通浏览为10)
+    long timestamp;    // 请求发起的精确时间戳
+    int satId;         // 当前接入的卫星ID
+}
+\`\`\`
+
+#### 排序规则（业务逻辑）
+
+1. **首先**按照 \`priority\` **降序**排序（高优先级优先）。
+2. 如果优先级相同，则按照 \`timestamp\` **升序**排序（先到先得）。
+
+#### 已知场景特征
+
+- **局部接近有序：** 由于单颗卫星接入的请求通常是按时间顺序到达的，且同一区域的用户优先级分布有一定规律，因此单颗卫星内部的请求列表 $L_i$ 是 **"接近有序"** 的。
+- **星间链路瓶颈：** 卫星与卫星之间、卫星与地面站之间的网络带宽有限，需要极力避免将所有 100 万条数据集中发送到同一个中心节点进行单机排序（会造成网络拥塞和内存溢出）。
+
+---
+
+### 【你的任务】
+
+假设最终有 $K = 50$ 个地面分布式计算中心来共同处理排好序的数据。
+
+> **请设计一种分布式并行排序算法，完成这百万级请求的全局排序。**
+`;
 
 // ==================== 作业模式数据 ====================
 // 作业模式标记
@@ -1114,6 +1158,43 @@ async function selectKnowledge(point, btn) {
     currentHomeworkId = '';
     currentHomeworkProblemIdx = 0;
     
+    // === 测试知识点：真实星链问题 —— 固定题目，不走API生成 ===
+    if (point === '真实星链问题') {
+        try {
+            const resp = await fetch(`${API_PREFIX}/xiaohang/init_session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ topics: [point] })
+            });
+            const d = await resp.json();
+            if (resp.ok) sessionId = d.session_id;
+        } catch (e) { console.warn('测试知识点：会话初始化失败', e); }
+
+        document.getElementById('selection-page').classList.add('hidden');
+        document.getElementById('practice-page').classList.add('active');
+        updateEvaluationModeControl({ evaluation_mode: 'ai', has_test_cases: false, test_case_count: 0 });
+        restoreKnowledgeDifficultySelector();
+        initMonacoEditor();
+
+        const display = document.getElementById('left-content-display');
+        problemContent = STARLINK_PROBLEM_CONTENT;
+        display.innerHTML = renderMarkdown(problemContent);
+        highlightCode(display);
+        renderMath(display);
+
+        // 将固定题目存入后端Redis，使智能审题等模块可用
+        try {
+            await fetch(`${API_PREFIX}/xiaohang/set_custom_problem`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ problem_text: STARLINK_PROBLEM_CONTENT })
+            });
+        } catch (e) { console.warn('测试知识点：题目存储失败', e); }
+        return;
+    }
+
     // 初始化会话并进入练习页面
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/init_session`, {
@@ -4084,7 +4165,7 @@ function renderInteractiveFramework(data, container) {
     const cardData = {
         id: cardId,
         parentId: null,  // 根节点没有父节点
-        layer: data.level || 0,
+        layer: parseInt(data.level) || 0,
         name: data.parentProblem || '主问题',
         description: '',  // 根节点描述
         controlType: 'sequence',
@@ -4136,7 +4217,7 @@ function renderInteractiveFramework(data, container) {
         cardData.isLeaf = false;
         
         // L0分解到L1时，在原有子模块基础上，前面插入"全局定义模块"，后面追加"main函数模块"
-        const rootLayer = data.level || 0;
+        const rootLayer = parseInt(data.level) || 0;
         const childLayer = rootLayer + 1;
         let enrichedSubProblems = data.subProblems;
         if (rootLayer === 0) {

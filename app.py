@@ -85,6 +85,10 @@ with app.app_context():
 from app_xiaohang_enhanced import xiaohang_enhanced_bp
 app.register_blueprint(xiaohang_enhanced_bp)
 
+# ---------------------- 引入题目推送模块 ----------------------
+from app_push import push_bp
+app.register_blueprint(push_bp)
+
 # ---------------------- 引入 Admin 管理后台 ----------------------
 try:
     from admin.admin_panel import admin_bp

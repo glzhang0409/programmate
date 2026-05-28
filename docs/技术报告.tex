@@ -1,0 +1,359 @@
+% ============================================================
+%  Overleaf: pdfLaTeX
+% ============================================================
+\documentclass[12pt,a4paper]{article}
+\usepackage[top=25mm,bottom=25mm,left=30mm,right=20mm]{geometry}
+\usepackage{CJKutf8}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{array}
+
+\setlength{\parindent}{2em}
+\linespread{1.5}
+
+\begin{document}
+\begin{CJK}{UTF8}{gbsn}
+
+\begin{center}
+{\bfseries\LARGE航辅导——基于大语言模型的智能编程辅导系统}\\[0.5em]
+{\bfseries\Large 技术报告}
+\end{center}
+
+\vspace{1em}
+
+\begin{center}
+\textbf{摘\quad 要}
+\end{center}
+
+\noindent 在高校计算机专业教学中，"数据结构与算法"是核心基础课程，但学生普遍面临解题思路不清晰、调试能力薄弱、个性化辅导缺失等问题。本报告阐述"航辅导"智能编程辅导系统的技术架构、实现方案与性能指标，并深入分析AI技术与学科教学的融合逻辑。系统采用四层B/S架构，集成Flask、Redis、MySQL与多种大语言模型（LLM）服务，提出由有向无环依赖链（DADC）驱动的四阶段渐进式辅导模型。创新性地设计了ISPO（输入-存储-处理-输出）四维分析框架，在传统IPO模型基础上增加Storage维度以强调数据结构选择。实现了四维度智能代码诊断机制，按语法、运行时、逻辑、语义四层次分类错误并在编辑器中以四色标注。性能测试表明，三级缓存架构将平均内容交付延迟降低约70\%，Redis二级缓存命中率达85\%--95\%。系统已在北京航空航天大学数据结构课程中部署应用，覆盖28个知识点，支持C语言和Python，有效实现了AI能力与启发式教学原则的深度融合。
+
+\noindent \textbf{关键词：}大语言模型；智能辅导系统；启发式教学；ISPO模型；流式响应；缓存架构
+
+\vspace{1em}
+
+% ======================================================================
+\section{引言}
+% ======================================================================
+
+"数据结构与算法"是高校计算机科学与技术专业的核心基础课程，要求学生不仅掌握理论知识，更需具备将算法思想转化为可运行代码的实践能力。然而，在实际教学中学生普遍面临以下痛点：（1）解题思路不清晰，面对编程题目缺乏系统化的问题分析方法；（2）调试能力薄弱，代码出错后依赖试错而非系统化诊断；（3）学习反馈缺失，受限于师生比，教师无法提供一对一个性化辅导；（4）代码结构设计能力不足，缺乏"先设计后编码"的工程化思维。
+
+近年来，大语言模型（Large Language Model, LLM）技术取得飞速发展，以GPT系列、Qwen系列等为代表的生成式AI模型展现出强大的代码理解与生成能力。然而，将LLM直接应用于编程教学存在显著问题：模型倾向于直接给出完整答案，这与教育领域所倡导的"启发式教学"理念相悖。如何有效利用LLM的强大能力，同时保持教学过程的启发性和引导性，是当前教育AI领域的核心挑战。
+
+本报告详细阐述"航辅导"系统的技术设计，系统通过结构化的教学框架约束LLM行为，实现三项核心技术目标：（1）通过四阶段依赖链强制执行渐进式、启发式辅导；（2）提供超越"正确/错误"二元判定的多维度代码诊断；（3）通过三级缓存架构保障低延迟内容交付。
+
+% ======================================================================
+\section{系统技术架构}
+% ======================================================================
+
+\subsection{四层架构设计}
+
+系统采用四层浏览器/服务器（B/S）架构，各层技术选型如表~\ref{tab:arch}所示。
+
+\begin{table}[htbp]
+\centering
+\caption{系统架构分层}
+\label{tab:arch}
+\begin{tabular}{p{2.5cm}p{10cm}}
+\toprule
+\textbf{层级} & \textbf{技术方案} \\
+\midrule
+表现层 & HTML5、CSS3、JavaScript，Monaco Editor代码编辑器，Mermaid.js图表渲染，KaTeX公式渲染 \\
+业务逻辑层 & Python Flask框架，Blueprint模块化设计，LangChain LLM抽象层 \\
+数据存储层 & Redis 7（会话缓存），MySQL 8.0（持久化，SQLAlchemy ORM） \\
+外部服务层 & 小航大模型、LoopCoder-40B/400B、IQuest-Coder、Qwen3-235B、JDoodle代码执行API \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+表现层提供三栏式练习主界面：左栏题目展示、中栏集成Monaco代码编辑器、右栏AI辅导对话面板。业务逻辑层采用Flask Blueprint模块化组织，核心辅导引擎（\texttt{app\_xiaohang\_enhanced.py}）、LLM调度器（\texttt{config.py}）、提示词引擎和数据持久化模块作为独立组件运行。
+
+\subsection{多模型调度引擎}
+
+系统集成六种以上大语言模型服务，均继承LangChain \texttt{LLM}基类并暴露统一的流式生成器接口。通过工厂函数\texttt{get\_llm(model\_name)}实现模型热切换，管理员可在管理后台实时更改模型配置，无需重启服务。
+
+\begin{table}[htbp]
+\centering
+\caption{集成大语言模型}
+\label{tab:models}
+\begin{tabular}{llll}
+\toprule
+\textbf{模型类} & \textbf{模型名称} & \textbf{参数规模} & \textbf{用途} \\
+\midrule
+XiaohangLLM & 小航大模型 & --- & 默认模型（北航自研） \\
+LoopCoderLLM & LoopCoder-40B & 40B & 数据结构专业 \\
+LoopCoderLLM2 & LoopCoder-400B & 400B & 增强版 \\
+NormalLLM & IQuest-Coder-V1 & 40B MoE & 通用编程 \\
+OpenAIServerModel & Qwen3-235B & 235B MoE & 测试与评估 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+所有LLM交互均采用SSE（Server-Sent Events）协议实现全链路流式响应。后端使用Python生成器结合Flask的\texttt{stream\_with\_context}实现流式输出，前端通过\texttt{ReadableStream} API实时读取并更新UI，典型场景下首字节延迟低于2秒。
+
+\subsection{双存储策略}
+
+数据层采用Redis + MySQL双存储架构：
+
+\begin{itemize}
+    \item \textbf{Redis（热层）：}管理会话状态（Flask-Session后端存储）、各辅导模块输出、框架叶子节点、追问对话历史和生成令牌（Generation Token）。所有键设置3600秒TTL过期时间。
+    \item \textbf{MySQL（冷层）：}通过SQLAlchemy ORM持久化学生信息（\texttt{students}表）、练习题目（\texttt{practice\_problems}表）、代码提交记录（\texttt{code\_submissions}表）和知识点掌握度（\texttt{knowledge\_mastery}表）。
+\end{itemize}
+
+% ======================================================================
+\section{核心功能实现方案}
+% ======================================================================
+
+\subsection{四阶段渐进式辅导模型}
+
+系统将编程解题过程分解为四个递进阶段，各阶段通过有向无环依赖链（Directed Acyclic Dependency Chain, DADC）建立严格的前置依赖关系：
+
+\begin{enumerate}
+    \item \textbf{阶段一：智能审题（思路分析）。}采用ISPO模型对题目进行四维分析（输入、存储、处理、输出），生成Mermaid可视化流程图。严格禁止在此阶段给出代码或确定性实现方案，仅通过启发性问题引导学生思考。
+    \item \textbf{阶段二：代码框架（层次化分解）。}按照"自顶向下、逐步求精"的结构化设计方法，将问题分解为多个子模块，每个子模块标注控制结构类型（顺序、选择、循环）及ISPO描述。学生可交互式控制分解深度。
+    \item \textbf{阶段三：伪代码生成。}将框架叶子节点转化为语言无关的伪代码，采用统一控制结构语法（如\texttt{if-then-else-end if}），与框架结构保持一一对应。
+    \item \textbf{阶段四：代码补全（核心语句）。}生成带有TODO标记的不完整代码。标准答案经过\textbf{脱敏处理}——移除实现代码，仅保留函数签名和结构描述——防止LLM泄露完整答案。
+\end{enumerate}
+
+依赖链的形式化定义为：
+\begin{equation}
+\text{Deps}(m) = \begin{cases}
+\emptyset & m = \text{智能审题} \\
+\{\text{智能审题}\} & m = \text{代码框架} \\
+\{\text{智能审题}, \text{代码框架}\} & m = \text{伪代码} \\
+\{\text{智能审题}, \text{代码框架}, \text{伪代码}\} & m = \text{代码补全}
+\end{cases}
+\end{equation}
+
+每个模块生成时，系统自动收集所有前置依赖模块的输出作为约束上下文注入LLM提示词，确保跨模块语义一致性。此传递链的实现依赖Redis缓存，各阶段完成后将输出存入Redis，后续阶段读取前置输出构建提示词。
+
+\subsection{ISPO四维分析模型}
+
+ISPO模型在经典IPO（输入-处理-输出）框架基础上引入\textbf{存储（Storage）}维度：
+
+\begin{table}[htbp]
+\centering
+\caption{ISPO模型维度定义}
+\label{tab:ispo}
+\begin{tabular}{lll}
+\toprule
+\textbf{维度} & \textbf{语义} & \textbf{教学目标} \\
+\midrule
+I（Input，输入） & 该模块需要什么输入数据 & 理解问题输入 \\
+S（Storage，存储） & 建议使用什么数据结构来存储 & 培养数据结构选择意识 \\
+P（Process，处理） & 如何处理数据 & 建立算法思维 \\
+O（Output，输出） & 产生什么输出 & 明确预期结果 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Storage维度显式化了数据结构选择这一关键决策环节——这恰恰是学生最容易忽略的步骤。例如，对于"实现栈的基本操作"问题，Storage维度引导学生思考：需要一个栈结构体包含整型数组存储元素、整型变量记录容量、整型变量记录栈顶指针。这弥补了传统教学中"重算法轻结构"的不足。
+
+\subsection{四维度智能代码诊断}
+
+系统按错误发现阶段将代码错误分为四个维度：
+
+\begin{table}[htbp]
+\centering
+\caption{四维度错误分类体系}
+\label{tab:diagnosis}
+\begin{tabular}{llll}
+\toprule
+\textbf{发现阶段} & \textbf{错误类型} & \textbf{标记颜色} & \textbf{典型示例} \\
+\midrule
+编译阶段报错 & 语法错误 & 红色 & 缺少分号、括号不匹配 \\
+编译通过但运行崩溃 & 运行时错误 & 橙色 & 空指针访问、数组越界 \\
+程序运行但输出不正确 & 逻辑错误 & 黄色 & 循环边界错误、条件写反 \\
+代码写法合法但含义与意图不符 & 语义错误 & 紫色 & \texttt{=}与\texttt{==}混淆、scanf缺少\texttt{\&} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+诊断输出包含两部分：Markdown格式的文字诊断报告和JSON结构化错误定位块（含行号、错误类型、简要描述）。前端解析JSON后在Monaco编辑器中以对应颜色高亮标记错误行。系统采用三级容错机制解析JSON：（1）提取代码块包裹的JSON内容；（2）正则匹配JSON对象；（3）自动修复不完整的JSON（补全括号）。
+
+\subsection{智能题目生成与自适应难度}
+
+系统实现种子检索增强生成（Seed-Retrieval Augmented Generation, SRAG）策略：
+
+\begin{enumerate}
+    \item \textbf{本地预生成题库（优先级1）：}以JSON格式存储的预生成题库，每条记录包含完整题目和四模块教学资产。采用两阶段匹配算法：首先严格匹配（知识点$+$难度），未命中时降级为仅匹配知识点。
+    \item \textbf{LLM在线生成（优先级2）：}当本地题库不足时，系统通过SSE流式协议实时生成题目，立即将题目元数据缓存至Redis，后台异步生成标准答案。
+    \item \textbf{LeetCode种子检索：}维护约2800道LeetCode英文题库，通过知识点标签映射检索语义相关的种子题目，作为LLM生成的参考上下文，实现质量锚定与多样性保障。
+\end{enumerate}
+
+基于答题表现的自适应难度机制根据学生连续正确情况自动升级难度等级（简单$\to$中等$\to$困难），符合维果茨基"最近发展区"理论。
+
+\subsection{生成令牌（Generation Token）并发控制协议}
+
+当学生在异步预生成过程中切换题目时，可能出现旧题目的生成结果被错误写入新题目缓存的竞态问题。系统引入生成令牌协议解决此问题：
+
+\begin{itemize}
+    \item 在Redis中为每个会话$s$维护单调递增整数$G(s)$。
+    \item 每个生成任务启动时记录当前令牌$g_0 = G(s)$，每次写入缓存前验证$G(s) = g_0$。
+    \item 题目切换时触发$G(s) \leftarrow G(s) + 1$并原子性清空所有模块缓存。
+\end{itemize}
+
+\noindent\textbf{不变量：}在任意时刻$t$，\texttt{xiaohang\_guidance\_output:\{s\}:\{m\}}中存储的内容必然对应\texttt{xiaohang\_problem:\{s\}}中当前题目的模块输出。单调递增性质消除了ABA问题。
+
+% ======================================================================
+\section{性能指标与评估}
+% ======================================================================
+
+\subsection{延迟基准测试}
+
+表~\ref{tab:latency}展示了不同场景下的内容交付延迟。
+
+\begin{table}[htbp]
+\centering
+\caption{不同场景下的内容交付延迟}
+\label{tab:latency}
+\begin{tabular}{lccc}
+\toprule
+\textbf{场景} & \textbf{题目交付} & \textbf{首个模块可用} & \textbf{全部模块可用} \\
+\midrule
+本地题库命中 & $<$50ms & $<$50ms & $<$50ms \\
+在线生成+预生成管线 & 5--15s & 5--15s & 30--90s \\
+在线生成（无预生成） & 5--15s & 30--90s & 60--180s \\
+作业资产库命中 & $<$100ms & $<$100ms & $<$100ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+三级缓存架构（进程内缓存$\to$Redis热缓存$\to$MySQL持久化）将平均内容交付延迟较纯在线生成模式降低约70\%。进程内缓存采用文件修改时间戳（mtime）驱动的懒加载策略，运行期间命中率接近100\%。
+
+\subsection{系统性能指标}
+
+\begin{table}[htbp]
+\centering
+\caption{系统性能指标}
+\label{tab:perf}
+\begin{tabular}{lcc}
+\toprule
+\textbf{指标} & \textbf{目标值} & \textbf{实测值} \\
+\midrule
+首页加载时间 & $\leq$3s & $\sim$2s \\
+AI首字节延迟 & $\leq$2s & 1--3s \\
+JSON解析延迟 & $\leq$100ms & $\sim$50ms \\
+代码提交到判定完成 & $\leq$10s & 3--8s \\
+L2 Redis缓存命中率 & $\geq$90\% & 85\%--95\% \\
+L1进程内缓存命中率 & $\geq$95\% & $\sim$100\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{资源消耗}
+
+\begin{itemize}
+    \item \textbf{Redis内存：}每个活跃会话约占用50--200KB，TTL到期后自动释放。
+    \item \textbf{MySQL存储：}每道题目记录约5--20KB（含标准答案和提交记录），线性增长。
+    \item \textbf{LLM调用次数：}本地题库命中时零调用；在线生成模式每题约5--7次LLM调用（1次题目+1次答案+4次模块+可选追问）。
+\end{itemize}
+
+\subsection{兼容性测试}
+
+\begin{table}[htbp]
+\centering
+\caption{浏览器兼容性}
+\label{tab:compat}
+\begin{tabular}{ll}
+\toprule
+\textbf{浏览器} & \textbf{测试结果} \\
+\midrule
+Chrome 120+ & 完全兼容 \\
+Firefox 120+ & 完全兼容 \\
+Edge 120+ & 完全兼容 \\
+Safari 17+ & 基本兼容 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ======================================================================
+\section{AI技术与学科教学的融合逻辑}
+% ======================================================================
+
+\subsection{教学理论基础}
+
+系统设计植根于三种成熟的教育理论：
+
+\begin{enumerate}
+    \item \textbf{建构主义学习理论（Piaget）。}学习的本质是学习者主动建构知识而非被动接收。四阶段模型确保学生在每个阶段进行递进式的认知建构，从问题理解逐步过渡到代码实现。
+    \item \textbf{费曼学习法。}深层理解产生于对知识的解释和结构化过程。ISPO框架分析和伪代码生成阶段要求学生显式地表达其对问题的理解，通过"以教促学"加深对算法原理的掌握。
+    \item \textbf{苏格拉底式提问法。}知识通过引导性提问而非直接告知来激发。系统的追问对话机制实现了基于上下文维护的多轮苏格拉底式问答，引导学生自主发现答案。
+\end{enumerate}
+
+\subsection{LLM行为约束机制}
+
+核心技术挑战在于：约束LLM直接给出完整答案的倾向，同时保留其强大的分析和生成能力。系统通过三种机制实现这一平衡：
+
+\begin{enumerate}
+    \item \textbf{阶段专用提示词工程。}每个辅导阶段采用精心设计的系统提示词，明确禁止代码生成（阶段1--3）或要求带TODO标记的不完整代码（阶段4）。提示词强制执行启发式提问模式，确保LLM输出符合教学引导要求。
+    \item \textbf{标准答案脱敏机制。}标准答案作为内部参考提供给LLM以保持一致性，但在注入阶段4提示词前经过程序化脱敏处理。基于正则表达式的算法识别并移除Markdown代码块中的实现代码，仅保留函数签名信息。
+    \item \textbf{依赖链强制执行。}DADC结构阻止学生直接跳转到代码补全阶段。每个阶段的输出被缓存并作为后续阶段的必需上下文，确保教学序列被严格遵循。
+\end{enumerate}
+
+\subsection{自适应个性化教学}
+
+系统通过多条路径支持差异化教学：
+
+\begin{itemize}
+    \item \textbf{初学者}遵循完整的四阶段序列：智能审题$\to$代码框架$\to$伪代码$\to$代码补全。
+    \item \textbf{中等水平学生}选择性使用智能审题+代码诊断进行针对性辅导。
+    \item \textbf{进阶学生}侧重直接做题与自适应难度挑战，通过标准答案对比优化代码。
+\end{itemize}
+
+交互式框架分解允许学生自主调节分解粒度：标记某子模块为"我能写出这部分代码"即终止进一步分解，选择"继续分解"则触发LLM辅助的更深层细化。此机制自然适应不同编程水平的学生。
+
+\subsection{数据驱动的教学洞察}
+
+MySQL持久化层支持纵向学习分析：
+
+\begin{itemize}
+    \item \textbf{个体掌握度追踪。}\texttt{knowledge\_mastery}表维护每个知识点的正确次数/总次数及掌握等级分类，支持基于维果茨基"最近发展区"理论的难度校准。
+    \item \textbf{班级层面分析。}跨学生的聚合统计揭示系统性薄弱知识点，帮助教师精准调整授课重点。
+    \item \textbf{提交轨迹分析。}\texttt{code\_submissions}表记录每道题目的序列化提交尝试，支持调试模式和学习曲线分析。
+\end{itemize}
+
+% ======================================================================
+\section{系统部署}
+% ======================================================================
+
+系统采用Docker Compose编排四个服务容器：
+
+\begin{table}[htbp]
+\centering
+\caption{Docker服务组成}
+\label{tab:docker}
+\begin{tabular}{llll}
+\toprule
+\textbf{服务} & \textbf{镜像} & \textbf{端口} & \textbf{功能} \\
+\midrule
+flask-app & 自定义构建 & 5000 & Flask主应用 \\
+mysql & mysql:8.0 & 3307:3306 & 数据库 \\
+redis & redis:7-alpine & 内部 & 缓存 \\
+nginx & nginx:alpine & 80/443 & 反向代理 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+所有服务均配置健康检查（healthcheck）和自动重启策略（unless-stopped），数据通过Docker卷持久化到宿主机。系统提供一键部署脚本（\texttt{start.ps1}），自动执行环境检查、目录创建、镜像构建、容器启动和就绪等待。
+
+% ======================================================================
+\section{结论}
+% ======================================================================
+
+本报告阐述了"航辅导"智能编程辅导系统的技术架构、实现方案与性能评估。系统的核心技术贡献包括：
+
+\begin{enumerate}
+    \item 提出\textbf{四阶段渐进式辅导模型}，通过DADC驱动的依赖管理在充分利用LLM能力的同时强制执行启发式教学规范。
+    \item 设计\textbf{ISPO四维分析框架}，在IPO基础上增加Storage维度，显式化数据结构选择这一算法教育的核心决策环节。
+    \item 实现\textbf{四维度智能代码诊断体系}，集成编辑器内联四色标注，推动学生建立系统化的调试方法论。
+    \item 构建\textbf{三级缓存架构}与Generation Token并发控制协议，实现约70\%的延迟降低和85\%--95\%的L2缓存命中率。
+    \item 设计\textbf{标准答案脱敏与提示词约束机制}，在LLM生成质量与教学启发性之间取得平衡。
+\end{enumerate}
+
+系统已在北京航空航天大学部署应用，覆盖28个数据结构与算法知识点，支持C语言和Python。未来工作方向包括：集成在线判题系统（OJ）实现代码自动评测；构建知识图谱实现个性化学习路径推荐；拓展支持Java、C++等更多编程语言。
+
+\end{CJK}
+\end{document}

@@ -8,7 +8,7 @@ services:
       dockerfile: Dockerfile
     container_name: flask-ai-assistant
     ports:
-      - "5000:5000"
+      - "5001:5000"
     environment:
       - FLASK_ENV=production
       - FLASK_DEBUG=false
@@ -34,11 +34,15 @@ services:
       - ./app_xiaohang.py:/app/app_xiaohang.py:ro
       - ./app_xiaohang_enhanced.py:/app/app_xiaohang_enhanced.py:ro
       - ./app_teaching.py:/app/app_teaching.py:ro
+      - ./app_push.py:/app/app_push.py:ro
+      - ./代码诊断:/app/代码诊断:ro
+      - ./data:/app/data:ro
       - ./models.py:/app/models.py:ro
       - ./TeachingAgent:/app/TeachingAgent:ro
       - ./generator_kit:/app/generator_kit:ro
       - ./xiaohang_integration:/app/xiaohang_integration:ro
       - ./app_pregenerator:/app/app_pregenerator:ro
+      - ./分析结果:/app/分析结果:ro
     depends_on:
       - redis
       - mysql
@@ -56,7 +60,7 @@ services:
 
   # MySQL 数据库服务
   mysql:
-    image: hub.rat.dev/mysql:8.0
+    image: mysql:8.0
     container_name: mysql-ai-assistant
     ports:
       - "3307:3306"
@@ -80,7 +84,7 @@ services:
 
   # Redis 数据库服务
   redis:
-    image: hub.rat.dev/redis:7-alpine
+    image: redis:7-alpine
     container_name: redis-ai-assistant
     volumes:
       - ./docker-data/redis:/data  # 数据存储在项目目录的 docker-data/redis 文件夹（D盘）
@@ -97,7 +101,7 @@ services:
 
   # Nginx 反向代理（可选）
   nginx:
-    image: hub.rat.dev/nginx:alpine
+    image: nginx:alpine
     container_name: nginx-ai-assistant
     ports:
       - "80:80"

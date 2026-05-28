@@ -67,6 +67,9 @@ class Request {
 // ==================== 作业模式数据 ====================
 // 作业模式标记
 let homeworkMode = false;       // 是否处于作业模式
+let isPushMode = false;          // 是否处于题目推送模式
+let pushProblems = [];           // 推送模式题目列表（由 init_push_session 返回）
+let currentPushProblemIdx = 0;   // 推送模式当前题目索引
 let currentHomeworkId = '';      // 当前作业ID，如 'homework0'
 let currentHomeworkProblemIdx = 0; // 当前题目索引
 let homeworkHasPregenModules = false; // 当前作业题是否有预生成的教学资产
@@ -214,7 +217,15 @@ document.addEventListener('DOMContentLoaded', function() {
         if (cgtoken) params.push('cgtoken=' + cgtoken);
         if (labtoken) params.push('labtoken=' + labtoken);
         if (params.length) href += '?' + params.join('&');
-        backHomeBtn.href = href;
+        // 将真实首页链接同步到入口页面的返回按钮
+        const entranceBackBtn = document.getElementById('entrance-back-home-btn');
+        if (entranceBackBtn) entranceBackBtn.href = href;
+        // 点击"返回主页"时进入入口选择页面，而非直接跳转外部链接
+        backHomeBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            document.getElementById('selection-page').classList.add('hidden');
+            document.getElementById('entrance-page').classList.remove('hidden');
+        });
     }
 
     initKnowledgeGrid();
@@ -248,6 +259,250 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
+// 进入知识点练习模式（从入口页面）
+function enterKnowledgeMode() {
+    isPushMode = false;
+    const badge = document.getElementById('push-mode-badge');
+    if (badge) badge.classList.add('hidden');
+    document.getElementById('entrance-page').classList.add('hidden');
+    document.getElementById('selection-page').classList.remove('hidden');
+}
+
+// 进入题目推送模式：跳过知识点选择，根据全量代码诊断结果推送多道定制题目
+async function enterPushMode() {
+    // ── 1. 立即显示做题界面 ──
+    document.getElementById('entrance-page').classList.add('hidden');
+    document.getElementById('practice-page').classList.add('active');
+    document.body.classList.add('practice-mode');
+    if (typeof initResizers === 'function') initResizers();
+    updateEvaluationModeControl({ evaluation_mode: 'ai', has_test_cases: false, test_case_count: 0 });
+    restoreKnowledgeDifficultySelector();
+    initMonacoEditor();
+
+    const display = document.getElementById('left-content-display');
+    display.innerHTML = '<p class="loading" style="text-align:center;padding:40px;">正在分析代码诊断结果，生成个性化推送题目...</p>';
+
+    // ── 2. 调用后端初始化推送会话 ──
+    let data;
+    try {
+        const resp = await fetch(`${API_PREFIX}/push/init_push_session`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include'
+        });
+        data = await resp.json();
+
+        if (!resp.ok) {
+            const code = data.error_code || '';
+            if (code === 'NO_STUDENT') {
+                display.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ 未找到学生信息，请检查登录状态或 cgtoken</p>';
+            } else {
+                display.innerHTML = `<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ ${data.error || '初始化推送会话失败，请重试'}</p>`;
+            }
+            return;
+        }
+    } catch (err) {
+        console.error('[PushMode] 网络错误:', err);
+        display.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ 网络错误，请重试</p>';
+        return;
+    }
+
+    // ── 3. 保存多题列表，标记推送模式 ──
+    sessionId = data.session_id;
+    isPushMode = true;
+    pushProblems = data.problems || [];
+    currentPushProblemIdx = 0;
+
+    const badge = document.getElementById('push-mode-badge');
+    if (badge) badge.classList.remove('hidden');
+
+    // 异常提示
+    const hint = data.error_hint;
+    if (hint === 'NO_DIAGNOSIS') {
+        console.warn('[PushMode] 暂无该学生的代码诊断结果，已回退到默认题目');
+    } else if (hint === 'NO_TOPICS') {
+        console.warn('[PushMode] 诊断中未发现明确薄弱知识点，已回退到默认题目');
+    }
+
+    if (pushProblems.length === 0) {
+        display.innerHTML = '<p style="color:#e74c3c;text-align:center;padding:40px;">暂无可推送的题目，请联系教师</p>';
+        return;
+    }
+
+    // ── 4. 设置题目导航选择器（替换难度下拉） ──
+    setupPushDifficultySelector();
+
+    // ── 5. 加载第一道题 ──
+    await loadPushProblem(0);
+}
+
+// 设置推送模式题目选择器（替换难度下拉框）
+function setupPushDifficultySelector() {
+    const selector = document.getElementById('difficulty-selector');
+    if (!selector) return;
+
+    selector.innerHTML = '';
+    pushProblems.forEach((prob, idx) => {
+        const opt = document.createElement('option');
+        opt.value = idx;
+        opt.textContent = `第${idx + 1}题 · ${prob.knowledge_point || ''}`;
+        selector.appendChild(opt);
+    });
+    selector.value = currentPushProblemIdx;
+    selector.className = 'difficulty-selector 简单';
+
+    selector.onchange = function() {
+        const newIdx = parseInt(this.value);
+        switchPushProblem(newIdx);
+    };
+}
+
+// 加载指定序号的推送题目（切换题目时的渲染逻辑）
+async function loadPushProblem(idx) {
+    if (!pushProblems || idx < 0 || idx >= pushProblems.length) return;
+    currentPushProblemIdx = idx;
+
+    const problem = pushProblems[idx];
+    const display = document.getElementById('left-content-display');
+
+    // 构建推荐原因横幅
+    const kp = problem.knowledge_point || '';
+    const reason = problem.reason || '';
+    const reasonBanner = reason
+        ? `<div class="push-reason-banner">` +
+          `<span class="push-reason-icon">📊</span>` +
+          `<span class="push-reason-text">${reason}</span>` +
+          `<span class="push-kp-tag">${kp}</span>` +
+          `</div>`
+        : '';
+
+    // 渲染题目内容
+    problemContent = problem.problem || '';
+    display.innerHTML = reasonBanner + renderMarkdown(problemContent);
+    highlightCode(display);
+
+    if (typeof setActiveLeftButton === 'function') setActiveLeftButton('题目');
+    currentLeftType = '题目';
+
+    // 同步后端当前题目（预热模块缓存），并刷新评测模式（有测试用例时切换为 testcase 模式）
+    await selectPushProblemOnBackend(idx);
+    await refreshEvaluationModeFromSession();
+}
+
+// 通知后端切换当前推送题目，并根据是否有预生成模块决定后台处理方式
+async function selectPushProblemOnBackend(idx) {
+    try {
+        const resp = await fetch(`${API_PREFIX}/push/select_push_problem`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ problem_index: idx })
+        });
+        const result = await resp.json();
+
+        if (result.has_modules) {
+            // 有预生成教学资产，直接标记所有前置条件为已完成，禁止后台 AI 链
+            analysisGenerated = true;
+            frameworkGenerated = true;
+            bgAnalysisStarted = true;
+            bgAnalysisCompleted = true;
+            bgAnalysisText = '[pregenerated]';
+            bgCoreStarted = true;
+            bgCoreCompleted = true;
+            bgCoreText = '[pregenerated]';
+            pregenerateStarted = true;
+            pregeneratedModules.add('思路');
+            pregeneratedModules.add('框架');
+            pregeneratedModules.add('伪代码');
+            pregeneratedModules.add('核心语句');
+            ['思路', '框架', '伪代码', '核心语句'].forEach(t => updateModuleButtonStatus(t, 'ready'));
+            console.log('[推送模式] 检测到预生成教学资产，四大模块可直接使用');
+        } else {
+            // 无预生成内容，启动后台自动预生成链
+            triggerBackgroundChain();
+        }
+    } catch (e) {
+        console.error('[推送模式] selectPushProblemOnBackend 失败:', e);
+        triggerBackgroundChain();
+    }
+}
+
+// 切换推送题目（与 switchHomeworkProblem 逻辑一致，完整清理后加载新题）
+async function switchPushProblem(newIdx) {
+    if (!pushProblems || newIdx < 0 || newIdx >= pushProblems.length) return;
+
+    // 1. 中止所有正在进行的流式请求
+    for (const [, controller] of activeAbortControllers) {
+        try { controller.abort(); } catch(e) {}
+    }
+    activeAbortControllers.clear();
+
+    // 2. 关闭所有浮动面板
+    const allPanelIds = Array.from(floatingPanels.keys());
+    for (const panelId of allPanelIds) {
+        const panelEl = document.getElementById(`floating-panel-${panelId}`);
+        if (panelEl) panelEl.remove();
+    }
+    floatingPanels.clear();
+    panelIdByType.clear();
+    panelStreamBuffers.clear();
+    panelContentReady.clear();
+    currentPanelId = null;
+    activePanelId = null;
+    floatingPanelVisible = false;
+    panelZIndexCounter = 1000;
+
+    // 3. 清理最小化气泡、追问小窗、悬浮小人
+    if (typeof renderBubbles === 'function') renderBubbles();
+    if (typeof closeFollowupChat === 'function') closeFollowupChat();
+    if (typeof hideFloatingAvatar === 'function') hideFloatingAvatar();
+    if (typeof followupChatHistory !== 'undefined') followupChatHistory = {};
+    if (typeof currentGuidanceType !== 'undefined') currentGuidanceType = null;
+
+    // 4. 解锁模块按钮
+    isModuleGenerating = false;
+    currentGeneratingModule = null;
+    isRightModuleGenerating = false;
+    currentRightGeneratingType = null;
+    if (typeof unlockModuleButtons === 'function') unlockModuleButtons();
+
+    // 5. 重置预生成状态
+    pregenerateStarted = false;
+    pregeneratedModules.clear();
+    pregeneratingModule = null;
+    analysisGenerated = false;
+    frameworkGenerated = false;
+    homeworkHasPregenModules = false;
+    resetBackgroundCache();
+
+    // 6. 清理 Mermaid 残留
+    if (typeof cleanupMermaidErrors === 'function') cleanupMermaidErrors();
+
+    // 7. 清空编辑器
+    const lang = document.getElementById('language-selector').value;
+    setEditorCode(getDefaultCode(lang));
+    if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
+        MonacoEditorManager.clearDiagnosisMarkers();
+    }
+    diagnosisHasErrors = true;
+    codeIsCorrect = false;
+
+    // 8. 清空右侧内容
+    document.getElementById('right-content-display').innerHTML =
+        '<p style="color: #8899aa; text-align: center;">点击上方按钮获取提示或分析结果</p>';
+    currentRightType = null;
+    document.querySelectorAll('.right-toolbar-left .toolbar-btn').forEach(btn => {
+        btn.classList.remove('active');
+    });
+    if (typeof updateRightButtonsAfterSubmit === 'function') updateRightButtonsAfterSubmit();
+
+    // 9. 清空旧题目内容
+    problemContent = '';
+
+    // 10. 加载新题目（同步后端状态，渲染内容）
+    await loadPushProblem(newIdx);
+}
+
 // 返回选择页面
 function backToSelectionPage() {
     // 清理所有浮动面板
@@ -279,13 +534,27 @@ function backToSelectionPage() {
 
     // 重置页面状态
     document.body.classList.remove('practice-mode');
-    document.getElementById('selection-page').classList.remove('hidden');
     document.getElementById('practice-page').classList.remove('active');
+
+    // 推送模式：返回入口选择页面；知识点/作业模式：返回选择页面
+    if (isPushMode) {
+        isPushMode = false;
+        const badge = document.getElementById('push-mode-badge');
+        if (badge) badge.classList.add('hidden');
+        document.getElementById('entrance-page').classList.remove('hidden');
+    } else {
+        document.getElementById('selection-page').classList.remove('hidden');
+    }
 
     // 重置作业模式状态
     homeworkMode = false;
     currentHomeworkId = '';
     currentHomeworkProblemIdx = 0;
+
+    // 重置推送模式状态，恢复难度选择器
+    pushProblems = [];
+    currentPushProblemIdx = 0;
+    restoreKnowledgeDifficultySelector();
 
     // 重置其他状态
     sessionId = null;
@@ -633,6 +902,7 @@ async function storeHomeworkProblemToBackend(problem) {
             bgCoreCompleted = true;
             bgCoreText = '[pregenerated]';
             pregenerateStarted = true;
+            pregeneratedModules.add('思路');
             pregeneratedModules.add('框架');
             pregeneratedModules.add('伪代码');
             pregeneratedModules.add('核心语句');
@@ -1592,8 +1862,13 @@ function showContent(type) {
     
     if (type === '思路') {
         if (bgAnalysisCompleted && bgAnalysisText) {
-            // 后台已预生成完成，直接加载内容
-            loadBgContentToPanel('思路', currentPanelId);
+            if (bgAnalysisText === '[pregenerated]') {
+                // 推送模式/作业模式预生成内容存储在服务端，从 Redis 缓存加载
+                getPregeneratedContent('思路');
+            } else {
+                // 后台已预生成完成，直接加载本地缓存内容
+                loadBgContentToPanel('思路', currentPanelId);
+            }
         } else if (bgAnalysisStarted) {
             // 后台正在生成，显示等待态，待完成后自动刷新
             const display = getFloatingPanelContent();

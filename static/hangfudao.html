@@ -2109,10 +2109,169 @@
             display: block;
             margin-bottom: 10px;
         }
+
+        /* ==================== 入口选择页面 ==================== */
+        .entrance-page {
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background-color: #FFFFFF;
+            position: relative;
+        }
+
+        .entrance-page.hidden {
+            display: none;
+        }
+
+        .entrance-header {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 24px;
+            margin-bottom: 60px;
+        }
+
+        .entrance-modes {
+            display: flex;
+            flex-direction: row;
+            gap: 48px;
+        }
+
+        .entrance-mode-btn {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 18px;
+            width: 220px;
+            height: 220px;
+            background: #F3F8FF;
+            border: 2px solid #85C5FF;
+            border-radius: 24px;
+            font-size: 20px;
+            font-weight: 600;
+            color: #2563EB;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .entrance-mode-btn .mode-icon {
+            font-size: 52px;
+        }
+
+        .entrance-mode-btn:hover {
+            background: #85C5FF;
+            color: #FFFFFF;
+            transform: translateY(-5px);
+            box-shadow: 0 12px 32px rgba(133, 197, 255, 0.45);
+        }
+
+        .entrance-back-btn {
+            position: absolute;
+            top: 40px;
+            left: 40px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            height: 36px;
+            padding: 0px 18px;
+            background-color: #85C5FF;
+            border: none;
+            border-radius: 26px;
+            color: #FFFFFF;
+            font-size: 15px;
+            cursor: pointer;
+            text-decoration: none;
+            flex-shrink: 0;
+            transition: opacity 0.2s;
+        }
+
+        .entrance-back-btn:hover {
+            opacity: 0.85;
+        }
+
+        /* ==================== 题目推送模式标识 ==================== */
+        .push-mode-badge {
+            display: inline-flex;
+            align-items: center;
+            height: 26px;
+            padding: 0 10px;
+            background: #EFF6FF;
+            border: 1px solid #93C5FD;
+            border-radius: 13px;
+            font-size: 12px;
+            color: #2563EB;
+            font-weight: 500;
+            margin-left: 6px;
+            flex-shrink: 0;
+            white-space: nowrap;
+        }
+        .push-mode-badge.hidden { display: none; }
+
+        /* ==================== 题目推送 - 推荐原因横幅 ==================== */
+        .push-reason-banner {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin: 0 0 14px 0;
+            padding: 10px 14px;
+            background: #EFF6FF;
+            border-left: 3px solid #2563EB;
+            border-radius: 0 6px 6px 0;
+            font-size: 13px;
+            line-height: 1.5;
+            color: #1e3a5f;
+        }
+        .push-reason-icon {
+            flex-shrink: 0;
+            font-size: 15px;
+        }
+        .push-reason-text {
+            flex: 1;
+        }
+        .push-kp-tag {
+            flex-shrink: 0;
+            align-self: center;
+            padding: 2px 8px;
+            background: #DBEAFE;
+            border-radius: 10px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #1D4ED8;
+            white-space: nowrap;
+        }
     </style>
 </head>
 
 <body>
+    <!-- 入口选择页面 -->
+    <div id="entrance-page" class="entrance-page hidden">
+        <a class="entrance-back-btn" id="entrance-back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
+            返回主页
+        </a>
+        <div class="entrance-header">
+            <img class="header-logo" src="/static/images/rocket.png" alt="">
+            <div class="selection-header-content">
+                <h1>航辅导</h1>
+                <h2>智能编程辅导系统</h2>
+            </div>
+        </div>
+        <div class="entrance-modes">
+            <button class="entrance-mode-btn" onclick="enterKnowledgeMode()">
+                <span class="mode-icon">📚</span>
+                <span>知识点练习</span>
+            </button>
+            <button class="entrance-mode-btn" onclick="enterPushMode()">
+                <span class="mode-icon">🎯</span>
+                <span>题目推送</span>
+            </button>
+        </div>
+    </div>
+
     <!-- 知识点/作业选择页面 -->
     <div id="selection-page" class="selection-page">
         <div class="selection-header">
@@ -2197,6 +2356,7 @@
             <div class="left-panel" id="left-panel">
                 <div class="left-toolbar">
                     <div class="left-toolbar-buttons">
+                        <span id="push-mode-badge" class="push-mode-badge hidden">🎯 题目推送</span>
                         <button class="back-btn" id="back-selection-page" title="返回">
                             <svg viewBox="0 0 1024 1024" version="1.1" width="16" height="16">
                                 <path

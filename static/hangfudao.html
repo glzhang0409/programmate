@@ -2211,6 +2211,373 @@
         }
         .push-mode-badge.hidden { display: none; }
 
+        /* ==================== 知识点模式 - 右侧智能解题辅助面板 ==================== */
+
+        .right-panel-knowledge {
+            flex: 1;
+            min-width: 400px;
+            display: flex;
+            flex-direction: column;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+            overflow: hidden;
+        }
+
+        .knowledge-tabs-bar {
+            padding: 16px 20px;
+            background: linear-gradient(180deg, #f8faff 0%, #f0f4fa 100%);
+            border-bottom: 1px solid #e2e8f0;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+        }
+
+        .knowledge-tabs {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+            background: #e8ecf2;
+            border-radius: 10px;
+            padding: 4px;
+        }
+
+        .knowledge-tabs::-webkit-scrollbar {
+            display: none;
+        }
+
+        .knowledge-tab {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            flex: 1;
+            padding: 10px 18px;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: #667085;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.25s ease;
+            white-space: nowrap;
+            position: relative;
+            flex-shrink: 0;
+        }
+
+        .knowledge-tab:hover {
+            background: rgba(255, 255, 255, 0.6);
+            color: #2563EB;
+        }
+
+        .knowledge-tab.active {
+            background: #fff;
+            color: #2563EB;
+            font-weight: 600;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+        }
+
+        .knowledge-tab .tab-icon {
+            font-size: 16px;
+            flex-shrink: 0;
+        }
+
+        .knowledge-tab .tab-label {
+            font-size: 14px;
+        }
+
+        .knowledge-tab .btn-status-badge {
+            position: absolute;
+            top: -2px;
+            right: -2px;
+        }
+
+        .knowledge-panel-content {
+            flex: 1;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 24px;
+            background: #fff;
+        }
+
+        .knowledge-panel-content::-webkit-scrollbar {
+            width: 5px;
+        }
+
+        .knowledge-panel-content::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        .knowledge-panel-content::-webkit-scrollbar-thumb {
+            background: #d0d5dd;
+            border-radius: 3px;
+        }
+
+        .knowledge-panel-content::-webkit-scrollbar-thumb:hover {
+            background: #98a2b3;
+        }
+
+        .knowledge-panel-body {
+            min-height: 200px;
+            line-height: 1.8;
+            animation: kpFadeIn 0.3s ease;
+        }
+
+        @keyframes kpFadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+
+        .knowledge-panel-body .markdown-body {
+            color: #333;
+            background: transparent;
+        }
+
+        .knowledge-panel-body .markdown-body h1,
+        .knowledge-panel-body .markdown-body h2,
+        .knowledge-panel-body .markdown-body h3,
+        .knowledge-panel-body .markdown-body h4 {
+            color: #2563EB;
+            border-bottom-color: rgba(37, 99, 235, 0.2);
+        }
+
+        .knowledge-panel-body .markdown-body pre {
+            background: #f5f5f5;
+            border: 1px solid #e0e0e0;
+        }
+
+        .knowledge-panel-body .markdown-body code {
+            background: rgba(37, 99, 235, 0.08);
+            color: #2563EB;
+        }
+
+        .knowledge-panel-body .markdown-body blockquote {
+            border-left-color: #2563EB;
+            color: #667085;
+        }
+
+        .knowledge-empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 60px 30px;
+            color: #98a2b3;
+            text-align: center;
+        }
+
+        .knowledge-empty-state .empty-icon-large {
+            font-size: 48px;
+            margin-bottom: 16px;
+            opacity: 0.7;
+        }
+
+        .knowledge-empty-state h3 {
+            font-size: 18px;
+            font-weight: 600;
+            color: #667085;
+            margin-bottom: 8px;
+        }
+
+        .knowledge-empty-state p {
+            font-size: 14px;
+            color: #98a2b3;
+            max-width: 320px;
+            line-height: 1.6;
+        }
+
+        .knowledge-error-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 60px 30px;
+            text-align: center;
+        }
+
+        .knowledge-error-state .error-icon {
+            font-size: 42px;
+            margin-bottom: 14px;
+        }
+
+        .knowledge-error-state p {
+            font-size: 14px;
+            color: #e74c3c;
+            margin-bottom: 16px;
+        }
+
+        .knowledge-error-state .retry-btn {
+            padding: 10px 24px;
+            background: linear-gradient(135deg, #2563EB 0%, #3b82f6 100%);
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .knowledge-error-state .retry-btn:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+        }
+
+        .knowledge-panel-body .loading {
+            color: #667085;
+        }
+
+        .knowledge-panel-body .loading::before {
+            border-color: rgba(37, 99, 235, 0.15);
+            border-top-color: #2563EB;
+        }
+
+        /* 知识点模式下隐藏左侧的四个模块按钮 */
+        body.knowledge-point-mode .left-toolbar-buttons .toolbar-btn[data-type="思路"],
+        body.knowledge-point-mode .left-toolbar-buttons .toolbar-btn[data-type="框架"],
+        body.knowledge-point-mode .left-toolbar-buttons .toolbar-btn[data-type="伪代码"],
+        body.knowledge-point-mode .left-toolbar-buttons .toolbar-btn[data-type="核心语句"] {
+            display: none;
+        }
+
+        /* 知识点模式下隐藏代码编辑面板 */
+        body.knowledge-point-mode .right-panel-editor {
+            display: none !important;
+        }
+
+        body.knowledge-point-mode .right-panel-knowledge {
+            display: flex !important;
+        }
+
+        /* 知识点模式下分割线 - 浅色自然 */
+        body.knowledge-point-mode .resizer-horizontal {
+            width: 8px;
+            background: transparent;
+            position: relative;
+        }
+
+        body.knowledge-point-mode .resizer-horizontal::after {
+            content: '';
+            position: absolute;
+            left: 3px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 2px;
+            height: 40px;
+            background: #d0d5dd;
+            border-radius: 2px;
+            transition: all 0.2s;
+        }
+
+        body.knowledge-point-mode .resizer-horizontal:hover::after {
+            height: 60px;
+            background: #93c5fd;
+            box-shadow: 0 0 6px rgba(59, 130, 246, 0.3);
+        }
+
+        /* 全屏按钮 */
+        .knowledge-fullscreen-btn {
+            width: 34px;
+            height: 34px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: none;
+            border-radius: 8px;
+            background: #e8ecf2;
+            color: #667085;
+            cursor: pointer;
+            transition: all 0.2s;
+            flex-shrink: 0;
+            margin-left: 8px;
+        }
+
+        .knowledge-fullscreen-btn:hover {
+            background: #d0d5dd;
+            color: #2563EB;
+        }
+
+        /* 知识点面板全屏状态 */
+        .right-panel-knowledge.kp-fullscreen {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            z-index: 2000;
+            border-radius: 0;
+            box-shadow: none;
+        }
+
+        .right-panel-knowledge.kp-fullscreen .knowledge-fullscreen-btn {
+            background: #dbeafe;
+            color: #2563EB;
+        }
+
+        .right-panel-knowledge.kp-fullscreen .fs-icon-expand {
+            display: none;
+        }
+
+        .right-panel-knowledge.kp-fullscreen .fs-icon-collapse {
+            display: block !important;
+        }
+
+        /* 知识点模式下隐藏追问小人和追问小窗 */
+        body.knowledge-point-mode .floating-avatar,
+        body.knowledge-point-mode .followup-chat-window {
+            display: none !important;
+        }
+
+        /* 知识点模式左右双栏布局 */
+        body.knowledge-point-mode .practice-container {
+            gap: 0;
+        }
+
+        body.knowledge-point-mode .left-panel {
+            width: 45%;
+        }
+
+        /* 响应式 - 知识点模式窄屏 */
+        @media (max-width: 1200px) {
+            body.knowledge-point-mode .practice-container {
+                flex-direction: column;
+            }
+
+            body.knowledge-point-mode .left-panel,
+            body.knowledge-point-mode .right-panel-knowledge {
+                width: 100% !important;
+                min-width: unset;
+                min-height: 45vh;
+            }
+
+            body.knowledge-point-mode .resizer-horizontal {
+                display: none;
+            }
+
+            .knowledge-tabs {
+                flex-wrap: nowrap;
+                overflow-x: auto;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .knowledge-tab {
+                padding: 8px 14px;
+                font-size: 13px;
+            }
+
+            .knowledge-tab .tab-icon {
+                font-size: 14px;
+            }
+
+            .knowledge-panel-content {
+                padding: 16px;
+            }
+        }
+
         /* ==================== 题目推送 - 推荐原因横幅 ==================== */
         .push-reason-banner {
             display: flex;
@@ -2247,9 +2614,9 @@
 </head>
 
 <body>
-    <!-- 入口选择页面 -->
-    <div id="entrance-page" class="entrance-page">
-        <a class="entrance-back-btn" id="entrance-back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
+    <!-- 入口选择页面（已隐藏，直接进入知识点选择） -->
+    <div id="entrance-page" class="entrance-page hidden">
+        <a class="entrance-back-btn" id="entrance-back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex" style="display:none;">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
             返回主页
         </a>
@@ -2273,9 +2640,9 @@
     </div>
 
     <!-- 知识点/作业选择页面 -->
-    <div id="selection-page" class="selection-page hidden">
+    <div id="selection-page" class="selection-page">
         <div class="selection-header">
-            <a class="back-home-btn" id="back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
+            <a class="back-home-btn" id="back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex" style="display:none;">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
                 返回主页
             </a>
@@ -2406,8 +2773,8 @@
             <!-- 左右分割线 -->
             <div class="resizer-horizontal" id="resizer-horizontal"></div>
 
-            <!-- 右侧面板 -->
-            <div class="right-panel" id="right-panel">
+            <!-- 右侧面板 - 代码编辑模式（非知识点模式显示） -->
+            <div class="right-panel right-panel-editor" id="right-panel">
                 <div class="right-toolbar">
                     <div class="right-toolbar-left">
                         <span class="title">💻 代码编辑</span>
@@ -2425,16 +2792,6 @@
                             <span class="icon">⏱️</span>复杂度分析
                         </button>
                     </div>
-                    <!-- <div class="right-toolbar-right">
-                        <button class="summary-btn"
-                            style="background: linear-gradient(135deg, #3498db 0%, #2980b9 100%);"
-                            onclick="showHistoryRecords()">
-                            📋 历史记录
-                        </button>
-                        <button class="summary-btn" onclick="showKnowledgeSummary()">
-                            📖 知识点总结
-                        </button>
-                    </div> -->
                 </div>
 
                 <div class="editor-section" id="editor-section">
@@ -2469,7 +2826,43 @@
                         <option value="testcase">测试点评测</option>
                     </select>
                     <button class="submit-btn primary" onclick="submitCode()">提交代码 ✓</button>
-                    <!-- <button class="submit-btn answer" onclick="showContent('正确答案')">✅ 正确答案</button> -->
+                </div>
+            </div>
+
+            <!-- 右侧面板 - 知识点模式智能解题辅助面板 -->
+            <div class="right-panel right-panel-knowledge" id="right-panel-knowledge" style="display:none;">
+                <div class="knowledge-tabs-bar">
+                    <div class="knowledge-tabs">
+                        <button class="knowledge-tab active" data-type="思路" onclick="switchKnowledgeTab('思路')">
+                            <span class="tab-icon">💭</span>
+                            <span class="tab-label">智能审题</span>
+                        </button>
+                        <button class="knowledge-tab" data-type="框架" onclick="switchKnowledgeTab('框架')">
+                            <span class="tab-icon">🏗️</span>
+                            <span class="tab-label">代码框架</span>
+                        </button>
+                        <button class="knowledge-tab" data-type="伪代码" onclick="switchKnowledgeTab('伪代码')">
+                            <span class="tab-icon">📋</span>
+                            <span class="tab-label">伪代码</span>
+                        </button>
+                        <button class="knowledge-tab" data-type="核心语句" onclick="switchKnowledgeTab('核心语句')">
+                            <span class="tab-icon">🔑</span>
+                            <span class="tab-label">代码补全</span>
+                        </button>
+                    </div>
+                    <button class="knowledge-fullscreen-btn" id="knowledge-fullscreen-btn" onclick="toggleKnowledgeFullscreen()" title="全屏显示">
+                        <svg class="fs-icon-expand" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        <svg class="fs-icon-collapse" width="16" height="16" viewBox="0 0 16 16" fill="none" style="display:none;"><path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                </div>
+                <div class="knowledge-panel-content" id="knowledge-panel-content">
+                    <div class="knowledge-panel-body markdown-body" id="knowledge-panel-body">
+                        <div class="knowledge-empty-state">
+                            <div class="empty-icon-large">💭</div>
+                            <h3>智能审题</h3>
+                            <p>点击上方按钮或等待自动生成，查看题目分析与解题辅助内容</p>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

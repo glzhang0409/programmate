@@ -534,6 +534,7 @@ function backToSelectionPage() {
 
     // 重置页面状态
     document.body.classList.remove('practice-mode');
+    if (typeof deactivateKnowledgePointMode === 'function') deactivateKnowledgePointMode();
     document.getElementById('practice-page').classList.remove('active');
 
     // 推送模式：返回入口选择页面；知识点/作业模式：返回选择页面
@@ -1441,8 +1442,12 @@ async function selectKnowledge(point, btn) {
             if (resp.ok) sessionId = d.session_id;
         } catch (e) { console.warn('测试知识点：会话初始化失败', e); }
 
+        document.body.classList.add('practice-mode');
         document.getElementById('selection-page').classList.add('hidden');
         document.getElementById('practice-page').classList.add('active');
+        if (typeof activateKnowledgePointMode === 'function' && !homeworkMode && !isPushMode) {
+            activateKnowledgePointMode();
+        }
         updateEvaluationModeControl({ evaluation_mode: 'ai', has_test_cases: false, test_case_count: 0 });
         restoreKnowledgeDifficultySelector();
         initMonacoEditor();
@@ -1659,6 +1664,27 @@ async function generateProblem() {
     analysisGenerated = false;
     frameworkGenerated = false;
     resetBackgroundCache();
+
+    // 知识点模式：重置右侧面板
+    if (typeof isKnowledgePointMode === 'function' && isKnowledgePointMode()) {
+        knowledgePanelContents = {};
+        knowledgeRawTexts = {};
+        knowledgeActiveTab = '思路';
+        const tabs = document.querySelectorAll('.knowledge-tab');
+        tabs.forEach(t => t.classList.toggle('active', t.dataset.type === '思路'));
+        ['思路', '框架', '伪代码', '核心语句'].forEach(t => {
+            if (typeof updateKnowledgeTabStatus === 'function') updateKnowledgeTabStatus(t, 'default');
+        });
+        const kpBody = document.getElementById('knowledge-panel-body');
+        if (kpBody) {
+            kpBody.innerHTML = `
+                <div class="knowledge-empty-state">
+                    <div class="empty-icon-large">💭</div>
+                    <h3>智能审题</h3>
+                    <p>正在加载题目，完成后将自动生成分析内容</p>
+                </div>`;
+        }
+    }
     
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/generate_problem`, {
@@ -1733,6 +1759,15 @@ function lockModuleButtons(currentType) {
             btn.style.cursor = 'not-allowed';
         }
     });
+    // 同时锁定知识点模式 tabs
+    document.querySelectorAll('.knowledge-tab').forEach(tab => {
+        const tabType = tab.dataset.type;
+        if (LOCKABLE_MODULES.includes(tabType) && tabType !== currentType) {
+            tab.disabled = true;
+            tab.style.opacity = '0.5';
+            tab.style.cursor = 'not-allowed';
+        }
+    });
 }
 
 // 解锁模块按钮
@@ -1747,17 +1782,35 @@ function unlockModuleButtons() {
         btn.style.opacity = '';
         btn.style.cursor = '';
     });
+    // 同时解锁知识点模式 tabs
+    document.querySelectorAll('.knowledge-tab').forEach(tab => {
+        tab.disabled = false;
+        tab.style.opacity = '';
+        tab.style.cursor = '';
+    });
 }
 
 function showContent(type) {
     // 检查是否有模块正在生成（仅对智能审题的流式生成做锁定）
     if (isModuleGenerating && type === '思路' && currentGeneratingModule === '思路') {
-        alert('智能审题正在生成中，请稍候');
+        if (isKnowledgePointMode()) {
+            showKnowledgePanelLoading('思路', '智能审题正在生成中，请稍候...');
+        } else {
+            alert('智能审题正在生成中，请稍候');
+        }
         return;
     }
     
     // 框架、伪代码、核心语句、正确答案 必须先等智能审题完成
     if (['框架', '伪代码', '核心语句', '正确答案'].includes(type) && !analysisGenerated) {
+        if (isKnowledgePointMode()) {
+            if (bgAnalysisStarted) {
+                showKnowledgePanelLoading(type, '智能审题正在后台生成中，请稍候...');
+            } else {
+                showKnowledgePanelEmpty(type, '请先等待智能审题完成');
+            }
+            return;
+        }
         if (bgAnalysisStarted) {
             alert('智能审题正在后台生成中，请稍候后再点击');
         } else {
@@ -1768,6 +1821,10 @@ function showContent(type) {
     
     // 伪代码、核心语句 必须先点击代码框架
     if (['伪代码', '核心语句'].includes(type) && !frameworkGenerated) {
+        if (isKnowledgePointMode()) {
+            showKnowledgePanelEmpty(type, '请先等待代码框架生成完成');
+            return;
+        }
         alert('请先点击「代码框架」完成框架分解');
         return;
     }
@@ -1794,8 +1851,57 @@ function showContent(type) {
         }
         return;
     }
+
+    // ==================== 知识点模式：渲染到右侧面板 ====================
+    if (isKnowledgePointMode() && ['思路', '框架', '伪代码', '核心语句'].includes(type)) {
+        knowledgeActiveTab = type;
+        const tabs = document.querySelectorAll('.knowledge-tab');
+        tabs.forEach(t => t.classList.toggle('active', t.dataset.type === type));
+
+        if (knowledgePanelContents[type]) {
+            renderKnowledgePanelFromCache(type);
+            if (AVATAR_FOLLOWUP_MODULES.includes(type) && typeof showFloatingAvatar === 'function') {
+                showFloatingAvatar(type);
+            }
+            return;
+        }
+
+        showKnowledgePanelLoading(type, '正在生成内容...');
+        currentGuidanceType = type;
+
+        if (type === '思路') {
+            if (bgAnalysisCompleted && bgAnalysisText) {
+                if (bgAnalysisText === '[pregenerated]') {
+                    kpLoadPregeneratedContent('思路');
+                } else {
+                    kpLoadBgContent('思路', bgAnalysisText);
+                }
+            } else if (bgAnalysisStarted) {
+                showKnowledgePanelLoading('思路', '正在生成智能审题，请稍候...');
+            } else {
+                kpGenerateGuidanceWithPregenerate(type);
+            }
+        } else if (['框架', '伪代码'].includes(type)) {
+            kpLoadPregeneratedContent(type);
+        } else if (type === '核心语句') {
+            if (bgCoreCompleted && bgCoreText) {
+                kpLoadBgContent('核心语句', bgCoreText);
+            } else if (bgCoreStarted && !bgCoreCompleted) {
+                showKnowledgePanelLoading('核心语句', '正在生成代码补全，请稍候...');
+            } else if (pregeneratedModules.has(type)) {
+                kpLoadPregeneratedContent(type);
+            } else {
+                kpRegenerateModule(type);
+            }
+        }
+
+        if (AVATAR_FOLLOWUP_MODULES.includes(type) && typeof showFloatingAvatar === 'function') {
+            showFloatingAvatar(type);
+        }
+        return;
+    }
     
-    // 其他内容显示在浮动窗口
+    // ==================== 非知识点模式：原有浮动窗口逻辑 ====================
     const typeConfig = {
         '思路': { icon: '💭', title: '智能审题' },
         '框架': { icon: '🏗️', title: '代码框架' },
@@ -1816,21 +1922,16 @@ function showContent(type) {
         const isCompleted = buffer ? buffer.completed : true;
         
         if (isCompleted) {
-            // 内容已生成完成，直接恢复显示（不弹确认框）
             if (existingPanelData.isClosed) {
-                // 面板被关闭过但内容还在，恢复显示
                 restoreFromClosed(existingPanelId);
             } else if (existingPanelData.isMinimized) {
-                // 面板被最小化，恢复显示
                 restoreFromMinimized(existingPanelId);
             } else {
-                // 面板仍然可见，置顶显示
                 bringPanelToFront(existingPanelId);
             }
             currentPanelId = existingPanelId;
             return;
         } else {
-            // 内容还在生成中，直接显示
             if (existingPanelData.isMinimized) {
                 restoreFromMinimized(existingPanelId);
             } else {
@@ -1849,11 +1950,9 @@ function showContent(type) {
     // 作业模式：有预生成教学资产时，四大模块直接从后端加载，无需AI生成
     if (homeworkMode && homeworkHasPregenModules && ['思路', '框架', '伪代码', '核心语句'].includes(type)) {
         console.log(`[作业模式] 直接加载预生成内容: ${type}, homeworkMode=${homeworkMode}, flag=${homeworkHasPregenModules}`);
-        // 初始化面板缓冲区
         panelStreamBuffers.set(currentPanelId, { fullText: '', type: type, completed: false, waiting: false });
         currentGuidanceType = type;
         loadPregeneratedToPanel(type, currentPanelId);
-        // 显示悬浮小人
         if (AVATAR_FOLLOWUP_MODULES.includes(type) && typeof showFloatingAvatar === 'function') {
             showFloatingAvatar(type);
         }
@@ -1863,45 +1962,35 @@ function showContent(type) {
     if (type === '思路') {
         if (bgAnalysisCompleted && bgAnalysisText) {
             if (bgAnalysisText === '[pregenerated]') {
-                // 推送模式/作业模式预生成内容存储在服务端，从 Redis 缓存加载
                 getPregeneratedContent('思路');
             } else {
-                // 后台已预生成完成，直接加载本地缓存内容
                 loadBgContentToPanel('思路', currentPanelId);
             }
         } else if (bgAnalysisStarted) {
-            // 后台正在生成，显示等待态，待完成后自动刷新
             const display = getFloatingPanelContent();
             if (display) display.innerHTML = '<p class="loading">正在生成智能审题，请稍候...</p>';
             panelStreamBuffers.set(currentPanelId, { fullText: '', type: '思路', completed: false, waitingForBg: true });
             currentGuidanceType = '思路';
         } else {
-            // 未启动后台生成（兜底），执行原有流式生成
             getGuidanceToFloatingWithPregenerate(type);
         }
     } else if (type === '正确答案') {
         if (!homeworkMode && bgAnswerCompleted && bgAnswerText) {
-            // 后台已预生成完成（知识点模式），直接加载
             loadBgContentToPanel('正确答案', currentPanelId);
         } else if (!homeworkMode && bgAnswerStarted && !bgAnswerCompleted) {
-            // 后台正在生成，显示等待态
             const display = getFloatingPanelContent();
             if (display) display.innerHTML = '<p class="loading">正在获取正确答案，请稍候...</p>';
             panelStreamBuffers.set(currentPanelId, { fullText: '', type: '正确答案', completed: false, waitingForBg: true });
             currentGuidanceType = '正确答案';
         } else {
-            // 作业模式或未启动后台生成，使用原有逻辑
             getCorrectAnswerToFloating();
         }
     } else if (['框架', '伪代码', '核心语句'].includes(type)) {
         if (type === '框架' || type === '伪代码' || pregeneratedModules.has(type)) {
-            // 框架、伪代码：优先使用预生成内容
             getPregeneratedContent(type);
         } else if (type === '核心语句' && bgCoreCompleted && bgCoreText) {
-            // 代码补全：后台已预生成完成，直接加载
             loadBgContentToPanel('核心语句', currentPanelId);
         } else if (type === '核心语句' && bgCoreStarted && !bgCoreCompleted) {
-            // 代码补全：后台正在生成，显示等待态
             const display = getFloatingPanelContent();
             if (display) display.innerHTML = '<p class="loading">正在生成代码补全，请稍候...</p>';
             panelStreamBuffers.set(currentPanelId, { fullText: '', type: '核心语句', completed: false, waitingForBg: true });
@@ -1910,7 +1999,6 @@ function showContent(type) {
                 showFloatingAvatar('核心语句');
             }
         } else {
-            // 伪代码/核心语句（未后台预生成）：基于最新框架分解重新生成
             regenerateModuleWithLeafNodes(type === '伪代码' ? '伪代码' : '核心语句');
             return;
         }
@@ -1998,14 +2086,19 @@ function resetBackgroundCache() {
 // status: 'ready'(绿点·已就绪) | 'loading'(橙点·生成中) | 'default'(无徽标)
 function updateModuleButtonStatus(type, status) {
     const btn = document.querySelector(`.left-toolbar-buttons .toolbar-btn[data-type="${type}"]`);
-    if (!btn) return;
-    const existing = btn.querySelector('.btn-status-badge');
-    if (existing) existing.remove();
-    if (status === 'default') return;
-    const badge = document.createElement('span');
-    badge.className = `btn-status-badge btn-status-${status}`;
-    badge.title = status === 'ready' ? '已就绪，点击即现' : '后台生成中...';
-    btn.appendChild(badge);
+    if (btn) {
+        const existing = btn.querySelector('.btn-status-badge');
+        if (existing) existing.remove();
+        if (status !== 'default') {
+            const badge = document.createElement('span');
+            badge.className = `btn-status-badge btn-status-${status}`;
+            badge.title = status === 'ready' ? '已就绪，点击即现' : '后台生成中...';
+            btn.appendChild(badge);
+        }
+    }
+    if (typeof updateKnowledgeTabStatus === 'function') {
+        updateKnowledgeTabStatus(type, status);
+    }
 }
 
 // 重置所有模块按钮徽标（切换题目/模型时调用）
@@ -2137,6 +2230,25 @@ async function bgGenerateCore() {
 
 // 刷新正在等待后台预生成内容的面板（流式和完成时均调用）
 async function refreshWaitingBgPanel(type) {
+    // 知识点模式：直接渲染到右侧面板
+    if (typeof isKnowledgePointMode === 'function' && isKnowledgePointMode()) {
+        const textMap = { '思路': bgAnalysisText, '正确答案': bgAnswerText, '核心语句': bgCoreText };
+        const completedMap = { '思路': bgAnalysisCompleted, '正确答案': bgAnswerCompleted, '核心语句': bgCoreCompleted };
+        const text = textMap[type] || '';
+        const completed = completedMap[type];
+
+        if (completed && text && knowledgeActiveTab === type) {
+            await kpRenderContent(type, text);
+        } else if (text && knowledgeActiveTab === type) {
+            const body = getKnowledgePanelBody();
+            if (body) {
+                body.innerHTML = renderMarkdown(text);
+                highlightCode(body);
+            }
+        }
+        return;
+    }
+
     const titleMap = { '思路': '智能审题', '正确答案': '正确答案', '核心语句': '代码补全' };
     const title = titleMap[type];
     if (!title) return;
@@ -2295,6 +2407,17 @@ async function triggerPregenerateFramework() {
 
 // 刷新正在等待预生成内容的面板
 function refreshWaitingPanel(moduleType) {
+    // 知识点模式：直接刷新右侧面板
+    if (typeof isKnowledgePointMode === 'function' && isKnowledgePointMode()) {
+        if (typeof updateKnowledgeTabStatus === 'function') {
+            updateKnowledgeTabStatus(moduleType, 'ready');
+        }
+        if (knowledgeActiveTab === moduleType && !knowledgePanelContents[moduleType]) {
+            kpLoadPregeneratedContent(moduleType);
+        }
+        return;
+    }
+
     const typeToTitle = {
         '框架': '代码框架',
         '伪代码': '伪代码',
@@ -4456,7 +4579,7 @@ function renderInteractiveFramework(data, container) {
     let html = `
     <div class="framework-container" style="padding: 0;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding: 12px 16px; background: #f8fafc; border-radius: 10px;">
-            <span style="font-size: 14px; color: #64748b;">📊 进度：<strong id="framework-progress" style="color: #2563EB;">共 1 个 模块</strong></span>
+            <span style="font-size: 14px; color: #64748b;">📊 <strong id="framework-progress" style="color: #2563EB;">共 1 个 模块</strong></span>
             <div style="display: flex; gap: 8px; align-items: center;">
                 <span style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; background: rgba(52,152,219,0.12); border: 1px solid rgba(52,152,219,0.3); border-radius: 6px; font-size: 12px; color: #3498db; font-weight: 600;">📋 顺序结构</span>
                 <span style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; background: rgba(39,174,96,0.12); border: 1px solid rgba(39,174,96,0.3); border-radius: 6px; font-size: 12px; color: #27ae60; font-weight: 600;">🔄 循环结构</span>
@@ -4621,17 +4744,18 @@ function createFrameworkCardHtml(cardData) {
 
 // ==================== 框架交互函数 ====================
 
-// 渲染 Mermaid 图
+// 渲染 Mermaid 图（带超时保护）
 async function renderFrameworkMermaid(cardId, cardData) {
     const container = document.getElementById(`fmermaid-${cardId}`);
-    if (!container || typeof mermaid === 'undefined') {
-        if (container) {
-            container.innerHTML = `<span style="color: #64748b; font-size: 13px;">📊 ${cardData.name}</span>`;
-        }
+    if (!container) return;
+
+    const subProblems = cardData.subProblems || [];
+
+    if (typeof mermaid === 'undefined' || subProblems.length === 0) {
+        renderFrameworkMermaidFallback(container, cardData);
         return;
     }
-    
-    const subProblems = cardData.subProblems || [];
+
     let mermaidCode = '';
     
     if (subProblems.length === 0) {
@@ -4655,16 +4779,55 @@ async function renderFrameworkMermaid(cardId, cardData) {
         });
     }
     
+    if (!mermaidCode.trim()) {
+        renderFrameworkMermaidFallback(container, cardData);
+        return;
+    }
+
     try {
         const id = `fmermaid-render-${cardId}-${Date.now()}`;
-        const { svg } = await mermaid.render(id, mermaidCode);
+        const renderPromise = mermaid.render(id, mermaidCode);
+        const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Mermaid render timeout')), 5000)
+        );
+        const { svg } = await Promise.race([renderPromise, timeoutPromise]);
         container.innerHTML = svg;
     } catch (error) {
-        console.error('Mermaid 渲染失败:', error);
-        container.innerHTML = `<span style="color: #64748b; font-size: 13px;">📊 ${cardData.name}</span>`;
+        console.warn('Mermaid 渲染跳过:', error.message);
+        renderFrameworkMermaidFallback(container, cardData);
     } finally {
         cleanupMermaidErrors();
     }
+}
+
+function renderFrameworkMermaidFallback(container, cardData) {
+    const subs = cardData.subProblems || [];
+    if (subs.length === 0) {
+        container.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:#64748b;font-size:13px;">
+            <span style="font-size:16px;">📊</span>
+            <span style="font-weight:500;">${FrameworkSystem.escapeHtml(cardData.name)}</span>
+        </div>`;
+        return;
+    }
+    const colors = { sequence: '#3b82f6', selection: '#f59e0b', loop: '#22c55e' };
+    const icons = { sequence: '📋', selection: '🔀', loop: '🔄' };
+    let html = '<div style="display:flex;flex-direction:column;gap:6px;width:100%;">';
+    subs.forEach((sub, i) => {
+        const color = colors[sub.controlType] || colors.sequence;
+        const icon = icons[sub.controlType] || icons.sequence;
+        const name = FrameworkSystem.escapeHtml(sanitizeMermaidText(sub.name || `步骤${i+1}`));
+        html += `<div style="display:flex;align-items:center;gap:8px;">`;
+        if (i > 0) {
+            html += `<div style="width:20px;text-align:center;color:#cbd5e1;font-size:10px;">↓</div>`;
+        } else {
+            html += `<div style="width:20px;"></div>`;
+        }
+        html += `<div style="flex:1;padding:8px 12px;background:${color}10;border:1px solid ${color}40;border-radius:8px;font-size:12px;color:#334155;display:flex;align-items:center;gap:6px;">
+            <span>${icon}</span><span>${name}</span>
+        </div></div>`;
+    });
+    html += '</div>';
+    container.innerHTML = html;
 }
 
 function sanitizeMermaidText(text) {
@@ -4972,6 +5135,8 @@ function renderFrameworkSubCards(parentCardId, subProblems, layer) {
     if (!container) return;
     
     container.innerHTML = '';
+
+    const cardQueue = [];
     
     subProblems.forEach((sub, index) => {
         const cardId = FrameworkSystem.generateCardId();
@@ -4991,15 +5156,23 @@ function renderFrameworkSubCards(parentCardId, subProblems, layer) {
         };
         
         FrameworkSystem.cards.push(cardData);
-        
-        setTimeout(() => {
-            const cardHtml = createFrameworkSubCardHtml(cardData);
-            container.insertAdjacentHTML('beforeend', cardHtml);
-            renderFrameworkMermaid(cardId, cardData);
-        }, index * 100);
+        cardQueue.push({ cardId, cardData });
     });
     
     FrameworkSystem.recalculateCounts();
+
+    // Render cards sequentially to avoid Mermaid overload
+    (async function renderQueue() {
+        for (const { cardId, cardData } of cardQueue) {
+            const cardHtml = createFrameworkSubCardHtml(cardData);
+            container.insertAdjacentHTML('beforeend', cardHtml);
+            try {
+                await renderFrameworkMermaid(cardId, cardData);
+            } catch (e) {
+                console.warn('Sub-card mermaid render skipped:', e);
+            }
+        }
+    })();
 }
 
 // 创建子卡片 HTML
@@ -5950,13 +6123,18 @@ enterPracticePage = function() {
     document.getElementById('selection-page').classList.add('hidden');
     document.getElementById('practice-page').classList.add('active');
     
+    // 知识点模式下激活右侧智能解题辅助面板
+    if (typeof activateKnowledgePointMode === 'function' && !homeworkMode && !isPushMode) {
+        activateKnowledgePointMode();
+    }
+    
     // 恢复难度选择器为知识点模式
     restoreKnowledgeDifficultySelector();
     
     // 初始化分割线
     initResizers();
     
-    // 初始化Monaco编辑器
+    // 初始化Monaco编辑器（知识点模式下不需要，但保留以防其他逻辑依赖）
     initMonacoEditor();
     
     // 生成第一道题目
@@ -7428,8 +7606,12 @@ async function resumePracticeProblem(problemId) {
         });
 
         // === 3. 进入练习页面，与 enterPracticePage 一致 ===
+        document.body.classList.add('practice-mode');
         document.getElementById('selection-page').classList.add('hidden');
         document.getElementById('practice-page').classList.add('active');
+        if (typeof activateKnowledgePointMode === 'function' && !homeworkMode && !isPushMode) {
+            activateKnowledgePointMode();
+        }
         restoreKnowledgeDifficultySelector();
         initMonacoEditor();
 
@@ -7555,5 +7737,365 @@ async function showTopicStatsPanel() {
     } catch (err) {
         console.error('加载统计失败:', err);
         content.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px;">加载失败</p>';
+    }
+}
+
+
+// ==================== 知识点模式 - 右侧智能解题辅助面板 ====================
+
+let knowledgeActiveTab = '思路';
+let knowledgePanelContents = {};
+
+function isKnowledgePointMode() {
+    return !homeworkMode && !isPushMode;
+}
+
+function activateKnowledgePointMode() {
+    document.body.classList.add('knowledge-point-mode');
+    knowledgePanelContents = {};
+    knowledgeRawTexts = {};
+    knowledgeActiveTab = '思路';
+    const tabs = document.querySelectorAll('.knowledge-tab');
+    tabs.forEach(t => t.classList.toggle('active', t.dataset.type === '思路'));
+    const body = document.getElementById('knowledge-panel-body');
+    if (body) {
+        body.innerHTML = `
+            <div class="knowledge-empty-state">
+                <div class="empty-icon-large">💭</div>
+                <h3>智能审题</h3>
+                <p>正在加载题目，完成后将自动生成分析内容</p>
+            </div>`;
+    }
+}
+
+function deactivateKnowledgePointMode() {
+    document.body.classList.remove('knowledge-point-mode');
+    knowledgePanelContents = {};
+    knowledgeRawTexts = {};
+    const panel = document.getElementById('right-panel-knowledge');
+    if (panel) panel.classList.remove('kp-fullscreen');
+}
+
+function switchKnowledgeTab(type) {
+    if (type === knowledgeActiveTab) return;
+
+    if (['框架', '伪代码', '核心语句'].includes(type) && !analysisGenerated) {
+        if (bgAnalysisStarted) {
+            showKnowledgePanelLoading(type, '智能审题正在后台生成中，请稍候...');
+        } else {
+            showKnowledgePanelEmpty(type, '请先等待智能审题完成');
+        }
+    }
+    if (['伪代码', '核心语句'].includes(type) && analysisGenerated && !frameworkGenerated) {
+        showKnowledgePanelEmpty(type, '请先等待代码框架生成完成');
+    }
+
+    knowledgeActiveTab = type;
+    const tabs = document.querySelectorAll('.knowledge-tab');
+    tabs.forEach(t => t.classList.toggle('active', t.dataset.type === type));
+
+    closeFollowupChat();
+    if (!AVATAR_FOLLOWUP_MODULES.includes(type)) {
+        hideFloatingAvatar();
+    }
+
+    if (knowledgePanelContents[type]) {
+        renderKnowledgePanelFromCache(type);
+        if (AVATAR_FOLLOWUP_MODULES.includes(type) && typeof showFloatingAvatar === 'function') {
+            showFloatingAvatar(type);
+        }
+        return;
+    }
+
+    showContent(type);
+}
+
+function renderKnowledgePanelFromCache(type) {
+    const body = document.getElementById('knowledge-panel-body');
+    if (!body) return;
+
+    // Framework is interactive with async Mermaid — always re-render from raw text
+    if (type === '框架' && knowledgePanelContents[type] === '__framework_interactive__' && knowledgeRawTexts[type]) {
+        body.style.animation = 'none';
+        body.offsetHeight;
+        body.style.animation = 'kpFadeIn 0.3s ease';
+        renderFrameworkToFloating(knowledgeRawTexts[type], body);
+        return;
+    }
+
+    body.style.animation = 'none';
+    body.offsetHeight;
+    body.style.animation = 'kpFadeIn 0.3s ease';
+    body.innerHTML = knowledgePanelContents[type] || '';
+    highlightCode(body);
+    if (typeof renderMathInElement === 'function') {
+        renderMathInElement(body, {
+            delimiters: [
+                {left: '$$', right: '$$', display: true},
+                {left: '$', right: '$', display: false},
+                {left: '\\(', right: '\\)', display: false},
+                {left: '\\[', right: '\\]', display: true}
+            ]
+        });
+    }
+    if (typeof mermaid !== 'undefined') {
+        body.querySelectorAll('.mermaid').forEach((el, i) => {
+            el.removeAttribute('data-processed');
+        });
+        try { mermaid.run({ nodes: body.querySelectorAll('.mermaid') }); } catch(e) {}
+    }
+}
+
+function showKnowledgePanelLoading(type, message) {
+    const body = document.getElementById('knowledge-panel-body');
+    if (!body) return;
+    body.innerHTML = `<p class="loading">${message || '正在生成内容...'}</p>`;
+}
+
+function showKnowledgePanelEmpty(type, message) {
+    const typeConfig = {
+        '思路': { icon: '💭', name: '智能审题' },
+        '框架': { icon: '🏗️', name: '代码框架' },
+        '伪代码': { icon: '📋', name: '伪代码' },
+        '核心语句': { icon: '🔑', name: '代码补全' }
+    };
+    const cfg = typeConfig[type] || { icon: '📝', name: type };
+    const body = document.getElementById('knowledge-panel-body');
+    if (!body) return;
+    body.innerHTML = `
+        <div class="knowledge-empty-state">
+            <div class="empty-icon-large">${cfg.icon}</div>
+            <h3>${cfg.name}</h3>
+            <p>${message || '暂无内容'}</p>
+        </div>`;
+}
+
+function showKnowledgePanelError(type, errorMsg) {
+    const body = document.getElementById('knowledge-panel-body');
+    if (!body) return;
+    body.innerHTML = `
+        <div class="knowledge-error-state">
+            <div class="error-icon">⚠️</div>
+            <p>${errorMsg || '内容加载失败，请重试'}</p>
+            <button class="retry-btn" onclick="retryKnowledgeTab('${type}')">重新生成</button>
+        </div>`;
+}
+
+function retryKnowledgeTab(type) {
+    delete knowledgePanelContents[type];
+    knowledgeActiveTab = type;
+    showContent(type);
+}
+
+function getKnowledgePanelBody() {
+    return document.getElementById('knowledge-panel-body');
+}
+
+function toggleKnowledgeFullscreen() {
+    const panel = document.getElementById('right-panel-knowledge');
+    if (!panel) return;
+    const isFullscreen = panel.classList.toggle('kp-fullscreen');
+    const btn = document.getElementById('knowledge-fullscreen-btn');
+    if (btn) btn.title = isFullscreen ? '退出全屏' : '全屏显示';
+}
+
+function updateKnowledgeTabStatus(type, status) {
+    const tab = document.querySelector(`.knowledge-tab[data-type="${type}"]`);
+    if (!tab) return;
+    const existing = tab.querySelector('.btn-status-badge');
+    if (existing) existing.remove();
+    if (status === 'default') return;
+    const badge = document.createElement('span');
+    badge.className = `btn-status-badge btn-status-${status}`;
+    badge.title = status === 'ready' ? '已就绪，点击即现' : '后台生成中...';
+    tab.appendChild(badge);
+}
+
+let knowledgeRawTexts = {};
+
+async function kpRenderContent(type, text) {
+    const body = getKnowledgePanelBody();
+    if (!body) return;
+
+    knowledgeRawTexts[type] = text;
+
+    if (type === '思路') {
+        await renderAnalysisContent(text, body);
+        knowledgePanelContents[type] = body.innerHTML;
+    } else if (type === '框架') {
+        await renderFrameworkToFloating(text, body);
+        // Framework uses interactive cards with async Mermaid; don't cache HTML
+        // Mark as available so switchKnowledgeTab re-renders from raw text
+        knowledgePanelContents[type] = '__framework_interactive__';
+    } else if (type === '伪代码') {
+        await renderCodeAnalysisContent(text, body);
+        knowledgePanelContents[type] = body.innerHTML;
+    } else if (type === '核心语句') {
+        body.innerHTML = renderMarkdown(text);
+        highlightCode(body);
+        highlightTodoMarkers(body);
+        knowledgePanelContents[type] = body.innerHTML;
+    } else {
+        body.innerHTML = renderMarkdown(text);
+        highlightCode(body);
+        knowledgePanelContents[type] = body.innerHTML;
+    }
+}
+
+function kpLoadBgContent(type, text) {
+    if (!text) return;
+    currentGuidanceType = type;
+    kpRenderContent(type, text);
+}
+
+async function kpLoadPregeneratedContent(type) {
+    const body = getKnowledgePanelBody();
+    if (!body) return;
+    currentGuidanceType = type;
+
+    if (pregeneratedModules.has(type)) {
+        showKnowledgePanelLoading(type, '正在加载内容...');
+    } else {
+        const moduleNames = { '框架': '代码框架', '伪代码': '伪代码', '核心语句': '代码补全' };
+        const waitingFor = pregeneratingModule
+            ? `正在生成「${pregeneratingModule === type ? moduleNames[type] || type : pregeneratingModule}」`
+            : '等待预生成';
+        showKnowledgePanelLoading(type, waitingFor + '，请稍候...');
+        return;
+    }
+
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/get_pregenerated`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ type })
+        });
+        if (!response.ok) throw new Error('获取内容失败');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let fullText = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            fullText += decoder.decode(value);
+        }
+
+        if (knowledgeActiveTab === type) {
+            await kpRenderContent(type, fullText);
+        } else {
+            const tempDiv = document.createElement('div');
+            tempDiv.className = 'markdown-body';
+            tempDiv.innerHTML = renderMarkdown(fullText);
+            highlightCode(tempDiv);
+            knowledgePanelContents[type] = tempDiv.innerHTML;
+        }
+    } catch (error) {
+        console.error('Knowledge panel pregenerated load error:', error);
+        if (knowledgeActiveTab === type) {
+            showKnowledgePanelError(type, '加载内容失败，请重试');
+        }
+    }
+}
+
+async function kpGenerateGuidanceWithPregenerate(type) {
+    const body = getKnowledgePanelBody();
+    if (!body) return;
+
+    showKnowledgePanelLoading(type, '正在生成内容...');
+    currentGuidanceType = type;
+
+    if (LOCKABLE_MODULES.includes(type)) {
+        lockModuleButtons(type);
+    }
+
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/get_guidance`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ type })
+        });
+        if (!response.ok) throw new Error('获取内容失败');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let fullText = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            fullText += decoder.decode(value);
+
+            if (knowledgeActiveTab === type) {
+                body.innerHTML = renderMarkdown(fullText);
+                highlightCode(body);
+            }
+        }
+
+        if (type === '思路') {
+            analysisGenerated = true;
+            bgAnalysisText = fullText;
+            bgAnalysisCompleted = true;
+            updateModuleButtonStatus('思路', 'ready');
+            if (typeof updateKnowledgeTabStatus === 'function') updateKnowledgeTabStatus('思路', 'ready');
+        }
+
+        if (knowledgeActiveTab === type) {
+            await kpRenderContent(type, fullText);
+        } else {
+            knowledgePanelContents[type] = renderMarkdown(fullText);
+        }
+
+        unlockModuleButtons();
+
+        if (type === '思路' && !pregenerateStarted) {
+            triggerPregenerate();
+        }
+    } catch (error) {
+        console.error('Knowledge panel guidance error:', error);
+        unlockModuleButtons();
+        if (knowledgeActiveTab === type) {
+            showKnowledgePanelError(type, '内容生成失败，请重试');
+        }
+    }
+}
+
+async function kpRegenerateModule(type) {
+    const body = getKnowledgePanelBody();
+    if (!body) return;
+    showKnowledgePanelLoading(type, '正在生成内容...');
+    currentGuidanceType = type;
+
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/get_guidance`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ type })
+        });
+        if (!response.ok) throw new Error('获取内容失败');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let fullText = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            fullText += decoder.decode(value);
+        }
+
+        if (knowledgeActiveTab === type) {
+            await kpRenderContent(type, fullText);
+        } else {
+            knowledgePanelContents[type] = renderMarkdown(fullText);
+        }
+    } catch (error) {
+        console.error('Knowledge panel regenerate error:', error);
+        if (knowledgeActiveTab === type) {
+            showKnowledgePanelError(type, '内容生成失败，请重试');
+        }
     }
 }

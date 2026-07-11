@@ -19,6 +19,10 @@ services:
       - XIAOHANG_API_KEY=${XIAOHANG_API_KEY}
       - OLLAMA_API_URL=${OLLAMA_API_URL}
       - OLLAMA_BEARER_TOKEN=${OLLAMA_BEARER_TOKEN}
+      - ZAI_API_KEY=${ZAI_API_KEY}
+      - ZAI_API_BASE=${ZAI_API_BASE:-https://api.z.ai/api/paas/v4/}
+      - ZAI_CHAT_COMPLETIONS_URL=${ZAI_CHAT_COMPLETIONS_URL:-https://api.z.ai/api/paas/v4/chat/completions}
+      - ZAI_GLM_MODEL=${ZAI_GLM_MODEL:-glm-4.5-flash}
       - JDOODLE_CLIENT_ID=${JDOODLE_CLIENT_ID}
       - JDOODLE_CLIENT_SECRET=${JDOODLE_CLIENT_SECRET}
       - MYSQL_HOST=mysql

@@ -162,6 +162,12 @@ MODEL_ENDPOINTS = {
         "url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model/1/8010/v1/chat/completions",
         "model": "LoopCoder-400B-beta",
     },
+    "glm": {
+        "name": "free模型（GLM-4.5-Flash）",
+        "url": os.getenv("ZAI_CHAT_COMPLETIONS_URL", "https://api.z.ai/api/paas/v4/chat/completions"),
+        "model": os.getenv("ZAI_GLM_MODEL", "glm-4.5-flash"),
+        "api_key_env": "ZAI_API_KEY",
+    },
 }
 
 # from call_models import stream_chat_completion
@@ -411,7 +417,7 @@ def ask():
                         {"role": "system", "content": "你是C语言数据结构与算法的专家。"}, # 简单 system prompt
                         {"role": "user", "content": prompt},
                     ]
-                    api_key = os.getenv("SIFLOW_API_KEY", "EMPTY")
+                    api_key = os.getenv(endpoint.get("api_key_env", "SIFLOW_API_KEY"), "EMPTY")
                     for piece in stream_chat_completion(
                         url=endpoint["url"],
                         model=endpoint["model"],
@@ -466,7 +472,7 @@ def generate_questions():
                         {"role": "system", "content": "你是C语言数据结构与算法的出题专家，请严格按输出格式生成题目并使用中文回答。"},
                         {"role": "user", "content": prompt},
                     ]
-                    api_key = os.getenv("SIFLOW_API_KEY", "EMPTY")
+                    api_key = os.getenv(endpoint.get("api_key_env", "SIFLOW_API_KEY"), "EMPTY")
                     for piece in stream_chat_completion(
                         url=endpoint["url"],
                         model=endpoint["model"],

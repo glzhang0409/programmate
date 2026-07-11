@@ -3,11 +3,36 @@ from typing import Optional, List, Any
 import requests
 import json
 import os
+import time
+import threading
 from openai import OpenAI
 from dotenv import load_dotenv
 
 # 加载环境变量
 load_dotenv()
+
+GLM_RATE_LIMIT_LOCK = threading.Lock()
+GLM_LAST_REQUEST_AT = 0.0
+
+
+def wait_for_glm_request_slot():
+    """Space GLM requests so the free API is not hit by bursts."""
+    global GLM_LAST_REQUEST_AT
+    min_interval = float(os.getenv("ZAI_GLM_MIN_REQUEST_INTERVAL", "3.0"))
+    if min_interval <= 0:
+        return
+
+    with GLM_RATE_LIMIT_LOCK:
+        elapsed = time.monotonic() - GLM_LAST_REQUEST_AT
+        wait_seconds = min_interval - elapsed
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        GLM_LAST_REQUEST_AT = time.monotonic()
+
+
+def is_glm_rate_limit_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return "429" in message or "rate limit" in message or "'1302'" in message or '"1302"' in message
 
 # 小航API配置 - 从环境变量读取
 API_URL = os.getenv('XIAOHANG_API_URL', 'https://api.xhang.buaa.edu.cn:28119/apps/llm/chat/agent')
@@ -328,16 +353,74 @@ class OpenAIServerModel(LLM):
         return "test_model"
 
 
+class GLMFlashLLM(LLM):
+    def _call(self, prompt: str, stop: Optional[List[str]] = None, **kwargs: Any) -> str:
+        """Call Z.ai GLM-4.5-Flash through an OpenAI-compatible API."""
+        api_key = os.getenv("ZAI_API_KEY")
+        if not api_key:
+            yield "⚠️ 错误：未配置ZAI_API_KEY环境变量\n\n请在.env文件中设置ZAI_API_KEY"
+            return
+
+        client = OpenAI(
+            api_key=api_key,
+            base_url=os.getenv("ZAI_API_BASE", "https://api.z.ai/api/paas/v4/")
+        )
+        max_retries = int(os.getenv("ZAI_GLM_RATE_LIMIT_RETRIES", "3"))
+        retry_base_seconds = float(os.getenv("ZAI_GLM_RATE_LIMIT_RETRY_BASE_SECONDS", "4.0"))
+
+        for attempt in range(max_retries + 1):
+            try:
+                wait_for_glm_request_slot()
+                response = client.chat.completions.create(
+                    model=os.getenv("ZAI_GLM_MODEL", "glm-4.5-flash"),
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=float(os.getenv("ZAI_GLM_TEMPERATURE", "0.3")),
+                    max_tokens=int(os.getenv("ZAI_GLM_MAX_TOKENS", "8192")),
+                    stream=True,
+                    timeout=120
+                )
+
+                has_content = False
+                for chunk in response:
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta
+                    piece = getattr(delta, "content", None) or getattr(delta, "reasoning_content", None)
+                    if piece:
+                        has_content = True
+                        yield piece
+
+                if not has_content:
+                    yield "\n\n⚠️ 未收到GLM API响应，请重试。"
+                return
+
+            except Exception as e:
+                if is_glm_rate_limit_error(e) and attempt < max_retries:
+                    time.sleep(retry_base_seconds * (attempt + 1))
+                    continue
+                if is_glm_rate_limit_error(e):
+                    yield "⚠️ GLM 免费接口请求过快，已达到限流。请稍后重试，或减少并发请求。"
+                else:
+                    yield f"⚠️ 调用GLM API时出错：{str(e)}"
+                return
+
+    @property
+    def _llm_type(self) -> str:
+        return "glm"
+
+
 def get_llm(model_name: str = "xhang") -> LLM:
     """根据模型名称返回对应的LLM实例"""
     if model_name == "loopcoder400b":
         return LoopCoderLLM2()
-    elif model_name == "loopcoder":
+    elif model_name in ("loopcoder", "loopcoder40b"):
         return LoopCoderLLM()
     elif model_name == "normal":
         return NormalLLM()
     elif model_name == "test_model":
         return OpenAIServerModel()
+    elif model_name == "glm":
+        return GLMFlashLLM()
     return XiaohangLLM()
 
 

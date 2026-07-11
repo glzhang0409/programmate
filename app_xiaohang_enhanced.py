@@ -19,6 +19,8 @@ import uuid
 import time
 import os
 import random
+import queue
+import threading
 from datetime import datetime
 
 # 创建Blueprint
@@ -56,6 +58,132 @@ HOMEWORK_BANK_CACHE = {
 }
 
 DEFAULT_KNOWLEDGE_TESTCASE_COUNT = 6
+DEFAULT_XIAOHANG_MODEL = 'loopcoder40b'
+SUPPORTED_XIAOHANG_MODELS = {
+    'xhang',
+    'loopcoder',
+    'loopcoder40b',
+    'loopcoder400b',
+    'normal',
+    'test_model',
+    'glm',
+}
+
+
+def get_current_xiaohang_model(default=DEFAULT_XIAOHANG_MODEL):
+    model = session.get('xiaohang_model', default)
+    return model if model in SUPPORTED_XIAOHANG_MODELS else default
+
+
+DIAGNOSIS_DIMENSION_CONFIG = {
+    'syntax': {
+        'index': '1️⃣',
+        'name': '语法错误 (Syntax Error)',
+        'cn_name': '语法错误',
+        'en_name': 'Syntax Error',
+        'criteria': '编译阶段直接报错，程序无法生成可执行文件',
+        'no_error': '没有发现语法错误',
+        'type': 'syntax',
+        'positive_rules': [
+            '缺少分号、括号、引号或代码块边界，导致编译器无法解析',
+            '关键字、类型名、函数名拼写错误，导致编译失败',
+            '变量、函数或类型未声明就使用，且会直接导致编译错误',
+            '函数定义、头文件、声明、语句结构不符合当前语言语法',
+            'Python 缩进层级、冒号、代码块结构不合法',
+        ],
+        'negative_rules': [
+            '不要把算法思路错误判为语法错误',
+            '不要把数组越界、空指针、除以零等运行时问题判为语法错误',
+            '不要把 scanf 缺少 &、if(a=1)、字符串比较方式错误等语义问题判为语法错误',
+            '不要把输出结果不符合题意判为语法错误',
+        ],
+    },
+    'runtime': {
+        'index': '2️⃣',
+        'name': '运行时错误 (Runtime Error)',
+        'cn_name': '运行时错误',
+        'en_name': 'Runtime Error',
+        'criteria': '编译通过，但运行时程序崩溃或异常终止',
+        'no_error': '没有发现运行时错误',
+        'type': 'runtime',
+        'positive_rules': [
+            '数组、字符串或容器越界访问，并能指出具体触发条件',
+            '空指针、野指针、已释放内存继续访问',
+            '除以零、非法取模、递归无终止导致栈溢出',
+            '动态内存分配失败后直接使用，或资源访问非法',
+            '输入读取导致未初始化变量被使用，并可能造成异常行为',
+        ],
+        'negative_rules': [
+            '不要把编译阶段报错判为运行时错误',
+            '不要把单纯输出结果不对判为运行时错误',
+            '没有明确触发条件的潜在风险不要判为确定运行时错误',
+            '语义误用若主要体现为语言含义错误，优先归入语义错误',
+        ],
+    },
+    'logic': {
+        'index': '3️⃣',
+        'name': '逻辑错误 (Logic Error)',
+        'cn_name': '逻辑错误',
+        'en_name': 'Logic Error',
+        'criteria': '程序正常运行不崩溃，但输出结果与题目要求不一致',
+        'no_error': '没有发现逻辑错误',
+        'type': 'logic',
+        'positive_rules': [
+            '循环边界、遍历范围、终止条件错误',
+            '条件判断方向写反，或遗漏关键分支',
+            '变量初始化、更新、累加、计数位置错误',
+            '过早 return、遗漏 return、状态更新顺序错误',
+            '算法步骤与题目要求、输入输出格式或边界条件不一致',
+        ],
+        'negative_rules': [
+            '不要把语法无法通过的问题判为逻辑错误',
+            '不要把明确崩溃或异常终止的问题判为逻辑错误',
+            '不要把 scanf 缺 &、赋值/比较混淆等语言含义误用直接判为逻辑错误',
+            '不要把代码不够优化判为逻辑错误',
+        ],
+    },
+    'semantic': {
+        'index': '4️⃣',
+        'name': '语义错误 (Semantic Error)',
+        'cn_name': '语义错误',
+        'en_name': 'Semantic Error',
+        'criteria': '代码写法合法，但实际含义与程序员意图不符',
+        'no_error': '没有发现语义错误',
+        'type': 'semantic',
+        'positive_rules': [
+            '把赋值 = 当作比较 == 使用，或布尔表达式含义与意图不符',
+            'scanf 等函数参数缺少取地址符，或参数含义使用错误',
+            '指针、数组、地址、字符串比较方式理解错误',
+            '运算符优先级、隐式类型转换、整数除法等语言规则误解',
+            '函数返回值、变量作用域、生命周期或库函数语义理解错误',
+        ],
+        'negative_rules': [
+            '不要把普通算法步骤错误判为语义错误',
+            '不要把单纯循环边界错误判为语义错误',
+            '不要把编译器直接无法通过的问题判为语义错误',
+            '不要把明确运行崩溃的问题判为语义错误',
+        ],
+    },
+}
+
+
+def format_code_with_line_numbers(code: str) -> str:
+    """Render submitted code with 1-based line numbers for stable LLM references."""
+    lines = (code or '').splitlines()
+    if not lines:
+        return '1 | '
+    width = len(str(len(lines)))
+    return '\n'.join(f"{idx:>{width}} | {line}" for idx, line in enumerate(lines, start=1))
+
+
+def diagnosis_rules_text(cfg: dict) -> str:
+    positive = '\n'.join(f"- {item}" for item in cfg['positive_rules'])
+    negative = '\n'.join(f"- {item}" for item in cfg['negative_rules'])
+    return f"""只把以下情况判为{cfg['cn_name']}：
+{positive}
+
+不要把以下情况判为{cfg['cn_name']}：
+{negative}"""
 
 # 模块依赖关系定义
 GUIDANCE_DEPENDENCIES = {
@@ -556,8 +684,9 @@ def init_session():
     session['xiaohang_topics'] = selected_topics
     session['xiaohang_difficulty'] = '简单'
     session['xiaohang_correct_count'] = 0
-    session['xiaohang_model'] = 'loopcoder400b'  # 默认使用LoopCoder大模型
+    session['xiaohang_model'] = get_current_xiaohang_model()
     session['xiaohang_language'] = 'C'  # 默认使用C语言
+    session.pop('push_mode', None)
     
     return jsonify({
         "message": "会话初始化成功",
@@ -568,10 +697,12 @@ def init_session():
 @xiaohang_enhanced_bp.route('/change_language', methods=['POST'])
 def change_language():
     """切换编程语言"""
-    data = request.json
+    data = request.json or {}
     language = data.get('language', 'C')
     if language not in ('C', 'Python'):
         return jsonify({"error": "不支持的语言"}), 400
+    if session.get('push_mode') and language != 'C':
+        return jsonify({"error": "题目推送模式仅支持 C 语言"}), 400
     session['xiaohang_language'] = language
     return jsonify({"message": f"语言已切换为{language}"})
 
@@ -2521,18 +2652,33 @@ def change_model():
     session_id = session.get('xiaohang_session_id')
     if not session_id:
         return jsonify({"error": "会话未初始化"}), 400
-    
-    data = request.json
+
+    data = request.json or {}
     new_model = data.get('model', 'xhang')
-    
-    if new_model not in ['xhang', 'loopcoder', 'normal', 'test_model']:
+
+    if new_model not in SUPPORTED_XIAOHANG_MODELS:
         return jsonify({"error": "无效的模型"}), 400
-    
+
     session['xiaohang_model'] = new_model
-    
+    clear_all_guidance_outputs(session_id)
+    standard_modules_restored = False
+    try:
+        redis_client = get_redis_client()
+        problem_key = f"xiaohang_problem:{session_id}"
+        problem_data = redis_client.get(problem_key)
+        if problem_data:
+            problem_info = json.loads(problem_data.decode('utf-8'))
+            if problem_info.get("push_mode") and problem_info.get("modules"):
+                prime_guidance_outputs_from_problem(session_id, problem_info)
+                standard_modules_restored = True
+    except Exception as cache_err:
+        print(f"[Model] 推送题标准模块重预热失败: {cache_err}")
+
     return jsonify({
         "message": f"模型已切换到{new_model}",
-        "model": new_model
+        "model": new_model,
+        "cache_cleared": True,
+        "standard_modules_restored": standard_modules_restored
     })
 
 @xiaohang_enhanced_bp.route('/reset_session', methods=['POST'])
@@ -2562,6 +2708,8 @@ def reset_session():
     session.pop('xiaohang_topics', None)
     session.pop('xiaohang_difficulty', None)
     session.pop('xiaohang_correct_count', None)
+    session.pop('current_practice_problem_id', None)
+    session.pop('push_mode', None)
     
     return jsonify({"message": "会话已重置"})
 
@@ -2583,6 +2731,7 @@ def get_session_status():
         "session_id": session_id,
         "topics": session.get('xiaohang_topics', []),
         "difficulty": session.get('xiaohang_difficulty', '简单'),
+        "model": get_current_xiaohang_model(),
         "problem": None,
         "has_standard_answer": False,
         "evaluation_mode": "ai",
@@ -2666,9 +2815,335 @@ def get_pregenerated():
 
 # ==================== 脚手架理论新增功能 ====================
 
+COUNTEREXAMPLE_ALLOWED_TYPES = {'syntax', 'runtime', 'logic', 'semantic', 'unknown'}
+
+
+def counterexample_failure_payload(reason='模型未返回有效结构化反例。', fix_hint='请先运行代码诊断，确认主要错误类型后重新生成反例。'):
+    return {
+        'status': 'failed',
+        'type': 'unknown',
+        'title': '反例生成失败',
+        'canRun': False,
+        'input': '',
+        'expectedOutput': '',
+        'actualOutput': '',
+        'errorLine': None,
+        'reason': reason,
+        'trace': [],
+        'fixHint': fix_hint,
+    }
+
+
+def extract_json_object(text):
+    raw = (text or '').strip()
+    if not raw:
+        return None
+
+    if raw.startswith('```'):
+        lines = raw.splitlines()
+        if lines and lines[0].strip().startswith('```'):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith('```'):
+            lines = lines[:-1]
+        raw = '\n'.join(lines).strip()
+
+    decoder = json.JSONDecoder()
+    for idx, char in enumerate(raw):
+        if char != '{':
+            continue
+        try:
+            obj, _ = decoder.raw_decode(raw[idx:])
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def call_llm_with_keepalive(llm, prompt, interval=8):
+    """Collect an LLM response while streaming small keepalive chunks to the client."""
+    result_queue = queue.Queue(maxsize=1)
+
+    def worker():
+        try:
+            chunks = []
+            for content_piece in llm._call(prompt):
+                chunks.append(content_piece)
+            result_queue.put(('ok', ''.join(chunks)))
+        except Exception as exc:
+            result_queue.put(('error', exc))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    while True:
+        try:
+            status, payload = result_queue.get(timeout=interval)
+        except queue.Empty:
+            yield ': keepalive\n\n'
+            continue
+
+        if status == 'error':
+            raise payload
+        return payload
+
+
+def normalize_counterexample_payload(data):
+    if not isinstance(data, dict):
+        return None
+
+    status = data.get('status') or 'ok'
+    if status not in ('ok', 'failed'):
+        status = 'ok'
+
+    type_name = data.get('type')
+    if type_name not in COUNTEREXAMPLE_ALLOWED_TYPES:
+        type_name = 'unknown' if status == 'failed' else 'logic'
+
+    trace = data.get('trace')
+    if not isinstance(trace, list):
+        trace = []
+    trace = [str(item) for item in trace if item][:4]
+
+    error_line = data.get('errorLine')
+    if error_line is not None:
+        try:
+            error_line = int(error_line)
+        except (TypeError, ValueError):
+            error_line = None
+
+    normalized = {
+        'status': status,
+        'type': type_name,
+        'title': str(data.get('title') or ('反例生成失败' if status == 'failed' else ('无法生成输入反例' if type_name == 'syntax' else '最小反例'))),
+        'canRun': bool(data.get('canRun')) if status == 'ok' else False,
+        'input': str(data.get('input') or ''),
+        'expectedOutput': str(data.get('expectedOutput') or ''),
+        'actualOutput': str(data.get('actualOutput') or ''),
+        'errorLine': error_line,
+        'reason': str(data.get('reason') or ('模型未返回有效结构化反例。' if status == 'failed' else '该反例暴露了当前代码的问题。')),
+        'trace': trace,
+        'fixHint': str(data.get('fixHint') or ('请先运行代码诊断，确认主要错误类型后重新生成反例。' if status == 'failed' else '检查相关错误行并做局部修正。')),
+    }
+
+    if normalized['status'] == 'failed':
+        normalized.update({
+            'type': 'unknown',
+            'canRun': False,
+            'input': '',
+            'expectedOutput': '',
+            'actualOutput': '',
+            'errorLine': None,
+            'trace': [],
+        })
+
+    return normalized
+
+
+COMPLEXITY_ALLOWED_LEVELS = {
+    'constant',
+    'logarithmic',
+    'linear',
+    'linearithmic',
+    'quadratic',
+    'cubic',
+    'exponential',
+    'unknown',
+}
+
+
+def complexity_failure_payload(reason='模型未返回有效结构化复杂度分析。'):
+    return {
+        'status': 'failed',
+        'summary': reason,
+        'time': None,
+        'space': None,
+        'constraints': {
+            'inputSize': '无法判断',
+            'fits': None,
+            'reason': '请重新分析复杂度。',
+        },
+    }
+
+
+def normalize_complexity_lines(lines):
+    if not isinstance(lines, list):
+        return []
+
+    normalized = []
+    for line in lines:
+        try:
+            value = int(line)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in normalized:
+            normalized.append(value)
+    return normalized[:8]
+
+
+def normalize_complexity_side(value, default_label):
+    if not isinstance(value, dict):
+        return None
+
+    steps = value.get('steps')
+    if not isinstance(steps, list):
+        steps = []
+    steps = [str(item) for item in steps if item][:4]
+
+    complexity = str(value.get('complexity') or 'O(?)').strip()
+    level = str(value.get('level') or 'unknown').strip().lower()
+    if level not in COMPLEXITY_ALLOWED_LEVELS:
+        level = 'unknown'
+
+    is_optimal = value.get('isOptimal')
+    if not isinstance(is_optimal, bool):
+        is_optimal = None
+
+    return {
+        'complexity': complexity,
+        'level': level,
+        'reason': str(value.get('reason') or f'{default_label}分析不足。'),
+        'steps': steps,
+        'keyLines': normalize_complexity_lines(value.get('keyLines')),
+        'isOptimal': is_optimal,
+    }
+
+
+def normalize_complexity_payload(data):
+    if not isinstance(data, dict):
+        return None
+
+    status = data.get('status') or 'ok'
+    if status == 'failed':
+        return complexity_failure_payload(str(data.get('summary') or data.get('reason') or '模型未返回有效结构化复杂度分析。'))
+    if status != 'ok':
+        status = 'ok'
+
+    time_side = normalize_complexity_side(data.get('time'), '时间复杂度')
+    space_side = normalize_complexity_side(data.get('space'), '空间复杂度')
+    if time_side is None or space_side is None:
+        return None
+
+    constraints = data.get('constraints')
+    if not isinstance(constraints, dict):
+        constraints = {}
+    fits = constraints.get('fits')
+    if not isinstance(fits, bool):
+        fits = None
+
+    return {
+        'status': status,
+        'summary': str(data.get('summary') or '已完成时间复杂度和空间复杂度分析。'),
+        'time': time_side,
+        'space': space_side,
+        'constraints': {
+            'inputSize': str(constraints.get('inputSize') or '题目约束未明确'),
+            'fits': fits,
+            'reason': str(constraints.get('reason') or '未能从题面明确判断是否满足约束。'),
+        },
+    }
+
+
+def optimization_failure_payload(reason='模型未返回有效结构化优化分析。'):
+    return {
+        'status': 'failed',
+        'summary': reason,
+        'isFullyOptimal': False,
+        'current': {'time': 'O(?)', 'space': 'O(?)'},
+        'optimal': {'time': 'O(?)', 'space': 'O(?)'},
+        'time': None,
+        'space': None,
+        'suggestions': [],
+    }
+
+
+def normalize_optimization_side(value, default_label):
+    if not isinstance(value, dict):
+        return None
+
+    is_optimal = value.get('isOptimal')
+    if not isinstance(is_optimal, bool):
+        is_optimal = False
+
+    return {
+        'isOptimal': is_optimal,
+        'current': str(value.get('current') or 'O(?)').strip(),
+        'optimal': str(value.get('optimal') or value.get('current') or 'O(?)').strip(),
+        'reason': str(value.get('reason') or f'{default_label}优化判断不足。'),
+        'keyLines': normalize_complexity_lines(value.get('keyLines')),
+    }
+
+
+def normalize_optimization_suggestions(items):
+    if not isinstance(items, list):
+        return []
+
+    normalized = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        normalized.append({
+            'title': str(item.get('title') or '优化建议'),
+            'impact': str(item.get('impact') or '复杂度影响未明确'),
+            'tradeoff': str(item.get('tradeoff') or '无明显取舍'),
+            'keyLines': normalize_complexity_lines(item.get('keyLines')),
+            'reason': str(item.get('reason') or '该位置可能存在可优化空间。'),
+            'codeSnippet': str(item.get('codeSnippet') or ''),
+        })
+        if len(normalized) >= 2:
+            break
+    return normalized
+
+
+def normalize_optimization_payload(data):
+    if not isinstance(data, dict):
+        return None
+
+    if data.get('status') == 'failed':
+        return optimization_failure_payload(str(data.get('summary') or data.get('reason') or '模型未返回有效结构化优化分析。'))
+
+    time_side = normalize_optimization_side(data.get('time'), '时间复杂度')
+    space_side = normalize_optimization_side(data.get('space'), '空间复杂度')
+    if time_side is None or space_side is None:
+        return None
+
+    current = data.get('current') if isinstance(data.get('current'), dict) else {}
+    optimal = data.get('optimal') if isinstance(data.get('optimal'), dict) else {}
+    suggestions = normalize_optimization_suggestions(data.get('suggestions'))
+    is_fully_optimal = data.get('isFullyOptimal')
+    if not isinstance(is_fully_optimal, bool):
+        is_fully_optimal = bool(time_side['isOptimal'] and space_side['isOptimal'])
+
+    if time_side['isOptimal'] and space_side['isOptimal']:
+        is_fully_optimal = True
+
+    if is_fully_optimal:
+        suggestions = []
+        summary = '复杂度已经最优，无需优化'
+    else:
+        summary = str(data.get('summary') or '当前代码仍有复杂度优化空间。')
+
+    return {
+        'status': 'ok',
+        'summary': summary,
+        'isFullyOptimal': is_fully_optimal,
+        'current': {
+            'time': str(current.get('time') or time_side['current']),
+            'space': str(current.get('space') or space_side['current']),
+        },
+        'optimal': {
+            'time': str(optimal.get('time') or time_side['optimal']),
+            'space': str(optimal.get('space') or space_side['optimal']),
+        },
+        'time': time_side,
+        'space': space_side,
+        'suggestions': suggestions,
+    }
+
+
 @xiaohang_enhanced_bp.route('/generate_counterexample', methods=['POST'])
 def generate_counterexample():
-    """反例生成器 - 构造随机反例帮助学生发现问题"""
+    """反例生成器 - 构造单个最小反例帮助学生发现问题"""
     session_id = session.get('xiaohang_session_id')
     if not session_id:
         def error_response():
@@ -2705,11 +3180,18 @@ def generate_counterexample():
         try:
             language = session.get('xiaohang_language', 'C')
             lang_code_block = 'c' if language == 'C' else 'python'
-            prompt = f"""**Role:** 你是一名专业的反例生成专家，专门帮助学生通过"让代码崩溃的输入"来发现问题。
+            prompt = f"""你是编程教育产品中的“最小反例构造器”。你的任务是基于题目、学生代码和已有诊断，构造**1 个且仅 1 个最小反例**，用于前端可视化展示。
 
-**核心理念：**
-最好的老师往往是一个"让代码崩溃的输入"。
-你的任务是构造一个**随机反例 (Random Counter-example)**，让学生能够清楚地看到自己代码的问题。
+**必须遵守：**
+1. 只输出一个 JSON 对象，不要输出 Markdown、解释段落或代码围栏。
+2. 反例必须尽可能小：输入规模最小、数字最简单、步骤最少。
+3. 优先根据【之前的诊断结果】判断主要错误类型：syntax / runtime / logic / semantic。
+4. 如果存在语法错误或代码无法编译，不要伪造运行输入；输出 canRun=false，说明“无法进入运行阶段”。
+5. 如果是运行时错误，反例必须能触发崩溃、越界、除零、非法访问等。
+6. 如果是逻辑错误，反例必须展示 expectedOutput 与 actualOutput 的差异。
+7. 如果是语义错误，反例必须展示语言实际含义与学生意图之间的差异。
+8. 不要给完整正确代码，只给一句局部修复方向。
+9. 如果无法可靠判断 actualOutput，写“无法可靠推断”，并在 reason 中说明原因。
 
 【题目】：
 {current_problem}
@@ -2727,40 +3209,61 @@ def generate_counterexample():
 【之前的诊断结果】：
 {previous_diagnosis if previous_diagnosis else '暂无诊断'}
 
-**Task:**
-请按照以下步骤生成反例：
+**输出 JSON Schema，字段必须完整：**
+{{
+  "status": "ok",
+  "type": "syntax|runtime|logic|semantic",
+  "title": "最小反例" 或 "无法生成输入反例",
+  "canRun": true 或 false,
+  "input": "最小测试输入；语法错误时为空字符串",
+  "expectedOutput": "正确输出；语法错误时为空字符串",
+  "actualOutput": "学生代码输出、崩溃现象或编译失败",
+  "errorLine": 行号数字或 null,
+  "reason": "一句话说明这个反例暴露的问题",
+  "trace": ["步骤1", "步骤2", "步骤3"],
+  "fixHint": "一句局部修复建议"
+}}
 
-## 🎯 反例生成
+请只输出 JSON："""
 
-### 1. 问题定位
-首先，简要说明你发现的代码问题（1-2句话）。
-
-### 2. 随机反例
-构造一个**随机**的输入，能够暴露代码的问题：
-
-**测试输入：**
-```
-[具体的输入数据]
-```
-
-**预期输出：**
-```
-[正确的输出结果]
-```
-
-**实际输出（学生代码）：**
-```
-[学生代码会产生的错误输出]
-```
-
-请生成反例："""
-            
             llm = get_llm(session.get('xiaohang_model', 'xhang'))
-            for content_piece in llm._call(prompt):
-                yield content_piece
+            raw_text = yield from call_llm_with_keepalive(llm, prompt)
+            parsed = extract_json_object(raw_text)
+            payload = normalize_counterexample_payload(parsed)
+
+            if payload is None:
+                repair_prompt = f"""你刚才没有输出合法 JSON。请把下面内容修复为一个严格 JSON 对象。
+不要输出 Markdown，不要输出解释，只输出 JSON。
+
+必须符合这个 schema：
+{{
+  "status": "ok",
+  "type": "syntax|runtime|logic|semantic",
+  "title": "最小反例 或 无法生成输入反例",
+  "canRun": true,
+  "input": "string",
+  "expectedOutput": "string",
+  "actualOutput": "string",
+  "errorLine": null,
+  "reason": "string",
+  "trace": ["string"],
+  "fixHint": "string"
+}}
+
+待修复内容：
+{raw_text}
+"""
+                repaired_text = yield from call_llm_with_keepalive(llm, repair_prompt)
+                payload = normalize_counterexample_payload(extract_json_object(repaired_text))
+
+            if payload is None:
+                payload = counterexample_failure_payload()
+
+            yield json.dumps(payload, ensure_ascii=False)
                 
         except Exception as e:
-            yield f"错误: {str(e)}"
+            print(f"[Counterexample] 生成失败: {e}")
+            yield json.dumps(counterexample_failure_payload(), ensure_ascii=False)
     
     return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
 
@@ -2795,79 +3298,269 @@ def analyze_complexity():
         try:
             language = session.get('xiaohang_language', 'C')
             lang_code_block = 'c' if language == 'C' else 'python'
-            prompt = f"""**Role:** 你是一名复杂度分析专家，专门帮助学生理解算法复杂度。
+            numbered_user_code = format_code_with_line_numbers(user_code)
+            prompt = f"""你是编程教育产品中的“复杂度分析器”。你的任务是基于题目和学生代码，精确分析当前代码的时间复杂度和额外空间复杂度，并返回给前端可视化使用的结构化 JSON。
 
-**核心理念：**
-DSA课程非常看重复杂度。你需要：
-1. 静态分析代码的循环嵌套层级和递归深度
-2. 精确推导时间复杂度和空间复杂度
-3. 对比题目数据规模判断是否满足要求
+必须遵守：
+1. 只输出一个 JSON 对象，不要输出 Markdown、解释段落或代码围栏。
+2. 只分析学生当前代码的复杂度，不给完整正确代码，不给冗余优化教程。
+3. 时间复杂度按最坏情况渐进复杂度判断；如果有多个输入规模，使用 n、m、k 等变量并解释含义。
+4. 空间复杂度只统计额外空间，不把题目输入本身算入额外空间；递归栈必须计入空间复杂度。
+5. keyLines 必须来自【带行号学生代码】中的真实行号，只写影响复杂度的关键行。
+6. 如果代码有语法问题但仍能从可见结构判断复杂度，可以继续分析；无法可靠判断时使用 O(?) 和 level=unknown，并说明原因。
+7. steps 每项必须短，最多 4 项；summary、reason 都只写必要解释。
 
 【题目】：
 {current_problem}
 
 【知识点】：{', '.join(topics)}
 
+【学生代码语言】：{language}
+
 【学生代码】：
 ```{lang_code_block}
 {user_code}
 ```
 
-**Task:**
-请严格按照以下格式进行复杂度分析，只输出以下4个部分，不要添加任何额外的优化建议、引导性问题或总结：
+【带行号学生代码】：
+{numbered_user_code}
 
-## ⏱️ 复杂度分析报告
+输出 JSON Schema，字段必须完整：
+{{
+  "status": "ok",
+  "summary": "一句话总览，例如：一次线性扫描，额外空间为常数级。",
+  "time": {{
+    "complexity": "O(n)",
+    "level": "constant|logarithmic|linear|linearithmic|quadratic|cubic|exponential|unknown",
+    "reason": "一句话说明时间复杂度来源",
+    "steps": ["第x行循环遍历n次", "循环体内操作为O(1)", "综合为O(n)"],
+    "keyLines": [6, 7, 10],
+    "isOptimal": true
+  }},
+  "space": {{
+    "complexity": "O(1)",
+    "level": "constant|logarithmic|linear|linearithmic|quadratic|cubic|exponential|unknown",
+    "reason": "一句话说明额外空间来源",
+    "steps": ["只使用ans、dist等常量变量", "没有按输入规模增长的新数组", "无递归栈"],
+    "keyLines": [4, 8],
+    "isOptimal": true
+  }},
+  "constraints": {{
+    "inputSize": "题目中的数据规模；如果题面未写，填题目约束未明确",
+    "fits": true,
+    "reason": "一句话说明当前复杂度是否通常能满足题目约束"
+  }}
+}}
 
-### 1. 代码结构分析
+请只输出 JSON："""
 
-**循环嵌套层级：** [详细分析代码中每一层循环的结构、作用和执行范围]
-
-**递归深度：** [如果有递归，分析递归深度和终止条件；如果没有递归，说明"代码中没有递归调用"]
-
-**关键操作：** [识别代码中的关键操作，如核心数据结构操作、I/O操作等]
-
-### 2. 时间复杂度
-
-**当前复杂度：** $O(?)$
-
-**分析过程：**
-[逐层详细推导，包括：
-- 外层循环执行次数及其作用
-- 内层循环执行次数（如果有）
-- 递归调用次数（如果有）
-- 每个关键操作的单次时间复杂度和总执行次数
-- 最终综合得出总时间复杂度]
-
-### 3. 空间复杂度
-
-**当前复杂度：** $O(?)$
-
-**分析过程：**
-[详细分析额外空间使用，包括：
-- **变量空间：** 基本变量占用的空间
-- **数组/数据结构空间：** 动态分配或静态数组的空间
-- **递归栈空间：** 递归调用栈的空间（如果有）]
-
-### 4. 题目要求对比
-
-**题目数据规模：** [从题目中提取所有数据范围约束]
-
-**是否满足要求：** [是/否，并简要说明原因]
-
-【重要约束】：
-- 只输出以上4个部分，到"4. 题目要求对比"结束后立即停止
-- 不要输出任何优化建议、引导性问题、复杂度对比表或总结性文字
-- 分析过程要详细、严谨，每一步推导都要有理有据
-
-请开始分析："""
-            
             llm = get_llm(session.get('xiaohang_model', 'xhang'))
-            for content_piece in llm._call(prompt):
-                yield content_piece
+            raw_text = yield from call_llm_with_keepalive(llm, prompt)
+            payload = normalize_complexity_payload(extract_json_object(raw_text))
+
+            if payload is None:
+                repair_prompt = f"""你刚才没有输出合法 JSON。请把下面内容修复为一个严格 JSON 对象。
+不要输出 Markdown，不要输出解释，只输出 JSON。
+
+必须符合这个 schema：
+{{
+  "status": "ok",
+  "summary": "string",
+  "time": {{
+    "complexity": "O(?)",
+    "level": "constant|logarithmic|linear|linearithmic|quadratic|cubic|exponential|unknown",
+    "reason": "string",
+    "steps": ["string"],
+    "keyLines": [1],
+    "isOptimal": true
+  }},
+  "space": {{
+    "complexity": "O(?)",
+    "level": "constant|logarithmic|linear|linearithmic|quadratic|cubic|exponential|unknown",
+    "reason": "string",
+    "steps": ["string"],
+    "keyLines": [1],
+    "isOptimal": true
+  }},
+  "constraints": {{
+    "inputSize": "string",
+    "fits": true,
+    "reason": "string"
+  }}
+}}
+
+待修复内容：
+{raw_text}
+"""
+                repaired_text = yield from call_llm_with_keepalive(llm, repair_prompt)
+                payload = normalize_complexity_payload(extract_json_object(repaired_text))
+
+            if payload is None:
+                payload = complexity_failure_payload()
+
+            yield json.dumps(payload, ensure_ascii=False)
                 
         except Exception as e:
-            yield f"错误: {str(e)}"
+            print(f"[Complexity] 分析失败: {e}")
+            yield json.dumps(complexity_failure_payload(), ensure_ascii=False)
     
+    return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
+
+
+@xiaohang_enhanced_bp.route('/analyze_optimization', methods=['POST'])
+def analyze_optimization():
+    """代码优化分析 - 判断当前复杂度是否最优，并给出必要优化建议"""
+    session_id = session.get('xiaohang_session_id')
+    if not session_id:
+        def error_response():
+            yield "错误: 会话未初始化，请先选择知识点并生成题目"
+        return Response(stream_with_context(error_response()), mimetype='text/event-stream')
+
+    data = request.json
+    user_code = data.get('code', '')
+
+    redis_client = get_redis_client()
+    problem_key = f"xiaohang_problem:{session_id}"
+    problem_data = redis_client.get(problem_key)
+
+    if not problem_data:
+        def error_response():
+            yield "错误: 未找到当前题目，请先生成题目"
+        return Response(stream_with_context(error_response()), mimetype='text/event-stream')
+
+    problem_info = json.loads(problem_data.decode('utf-8'))
+    current_problem = problem_info['problem']
+    standard_answer = problem_info.get('standard_answer', '')
+    topics = problem_info.get('topics', [])
+
+    diagnosis_key = f"xiaohang_diagnosis:{session_id}"
+    diagnosis_data = redis_client.get(diagnosis_key)
+    previous_diagnosis = ""
+    if diagnosis_data:
+        diag_info = json.loads(diagnosis_data.decode('utf-8'))
+        previous_diagnosis = diag_info.get('diagnosis', '')
+
+    def generate_response():
+        try:
+            language = session.get('xiaohang_language', 'C')
+            lang_code_block = 'c' if language == 'C' else 'python'
+            numbered_user_code = format_code_with_line_numbers(user_code)
+            prompt = f"""你是编程教育产品中的“代码复杂度优化分析器”。学生代码已经通过正确性检查，你需要判断它在时间复杂度和额外空间复杂度上是否仍有优化空间。
+
+必须遵守：
+1. 只输出一个 JSON 对象，不要输出 Markdown、解释段落或代码围栏。
+2. 只讨论时间复杂度和额外空间复杂度，不讨论代码风格、变量命名、注释、美观性。
+3. 如果当前时间复杂度和空间复杂度都已经达到该题常见或可证明最优：
+   - isFullyOptimal 必须为 true
+   - summary 必须写：复杂度已经最优，无需优化
+   - suggestions 必须为空数组 []
+4. 如果时间复杂度或空间复杂度任意一个不是最优：
+   - isFullyOptimal 必须为 false
+   - 必须给出 current 与 optimal
+   - 必须说明为什么 optimal 更优或为什么当前不是最优
+   - suggestions 最多 2 条，只保留必要建议
+5. 不要为了优化一个维度而隐瞒另一个维度变差；如果存在时间换空间或空间换时间，必须在 tradeoff 中说明。
+6. keyLines 必须来自【带行号学生代码】中的真实行号。
+7. codeSnippet 只允许给必要局部片段，不要输出整份完整答案。
+8. 如果无法可靠判断最优复杂度，当前维度 isOptimal=false，optimal 写 O(?)，reason 说明原因。
+
+【题目】：
+{current_problem}
+
+【知识点】：{', '.join(topics)}
+
+【学生代码语言】：{language}
+
+【学生代码】：
+```{lang_code_block}
+{user_code}
+```
+
+【带行号学生代码】：
+{numbered_user_code}
+
+【标准答案（内部参考，不要展示完整答案）】：
+{standard_answer if standard_answer else '暂无'}
+
+【之前的诊断结果】：
+{previous_diagnosis if previous_diagnosis else '暂无'}
+
+输出 JSON Schema，字段必须完整：
+{{
+  "status": "ok",
+  "summary": "复杂度已经最优，无需优化 或 当前代码仍有复杂度优化空间",
+  "isFullyOptimal": true,
+  "current": {{
+    "time": "O(n)",
+    "space": "O(1)"
+  }},
+  "optimal": {{
+    "time": "O(n)",
+    "space": "O(1)"
+  }},
+  "time": {{
+    "isOptimal": true,
+    "current": "O(n)",
+    "optimal": "O(n)",
+    "reason": "一句话说明时间复杂度是否最优",
+    "keyLines": [6, 7]
+  }},
+  "space": {{
+    "isOptimal": true,
+    "current": "O(1)",
+    "optimal": "O(1)",
+    "reason": "一句话说明额外空间复杂度是否最优",
+    "keyLines": [4, 8]
+  }},
+  "suggestions": [
+    {{
+      "title": "用哈希表减少重复查找",
+      "impact": "时间复杂度从 O(n^2) 降到 O(n)",
+      "tradeoff": "额外空间从 O(1) 增加到 O(n)",
+      "keyLines": [8, 9, 10],
+      "reason": "一句话说明为什么这里可优化",
+      "codeSnippet": "必要局部代码片段"
+    }}
+  ]
+}}
+
+请只输出 JSON："""
+
+            llm = get_llm(session.get('xiaohang_model', 'xhang'))
+            raw_text = yield from call_llm_with_keepalive(llm, prompt)
+            payload = normalize_optimization_payload(extract_json_object(raw_text))
+
+            if payload is None:
+                repair_prompt = f"""你刚才没有输出合法 JSON。请把下面内容修复为一个严格 JSON 对象。
+不要输出 Markdown，不要输出解释，只输出 JSON。
+
+必须符合这个 schema：
+{{
+  "status": "ok",
+  "summary": "string",
+  "isFullyOptimal": true,
+  "current": {{"time": "O(?)", "space": "O(?)"}},
+  "optimal": {{"time": "O(?)", "space": "O(?)"}},
+  "time": {{"isOptimal": true, "current": "O(?)", "optimal": "O(?)", "reason": "string", "keyLines": [1]}},
+  "space": {{"isOptimal": true, "current": "O(?)", "optimal": "O(?)", "reason": "string", "keyLines": [1]}},
+  "suggestions": []
+}}
+
+待修复内容：
+{raw_text}
+"""
+                repaired_text = yield from call_llm_with_keepalive(llm, repair_prompt)
+                payload = normalize_optimization_payload(extract_json_object(repaired_text))
+
+            if payload is None:
+                payload = optimization_failure_payload()
+
+            yield json.dumps(payload, ensure_ascii=False)
+
+        except Exception as e:
+            print(f"[Optimization] 分析失败: {e}")
+            yield json.dumps(optimization_failure_payload(), ensure_ascii=False)
+
     return Response(stream_with_context(generate_response()), mimetype='text/event-stream')
 
 
@@ -2921,39 +3614,39 @@ def get_hint():
         try:
             language = session.get('xiaohang_language', 'C')
             lang_code_block = 'c' if language == 'C' else 'python'
+            numbered_user_code = format_code_with_line_numbers(user_code)
+            diagnosis_rules = "\n\n".join(
+                f"""### {cfg['index']} {cfg['name']}
+判定依据：{cfg['criteria']}
+{diagnosis_rules_text(cfg)}
+无错误时必须输出：{cfg['no_error']}。"""
+                for cfg in DIAGNOSIS_DIMENSION_CONFIG.values()
+            )
             level_descriptions = {
-                1: """**Level 1 - 代码诊断**
-从四个维度全面诊断学生代码，用提问引导学生自己发现错误。
+                1: f"""**Level 1 - 代码诊断**
+从四个维度全面诊断学生代码，但每个维度必须严格按自身定义判断，不要把其他类型的问题混入当前维度。
 
-**分类原则：按错误被发现的阶段分类。**
+**诊断前必须遵守：**
+- 学生代码已经带有行号，格式为 `行号 | 代码`。所有行号必须来自这些行号。
+- 只有当存在明确证据时，才能判定“有错误”。
+- 如果只是潜在风险但缺少触发条件，不能标记为确定错误，只能写在“可能原因”中。
+- 如果某问题更符合其他维度，当前维度必须写“没有发现X错误”，不要强行归类。
+- 修改意见要给出具体方向和局部改法，但不要直接给出完整正确答案。
+- 每个维度都必须输出，不能省略。
+- 诊断报告正文必须直接从 `## 🔬 代码诊断报告` 和四个 `### ...` 标题开始；不要在第一个标题前输出“语义错误。”、“有语法错误。”等总括句。
+- 每个维度只能写当前维度的结论，不要把其他维度的完整内容放进当前维度。
+- 每个维度的 `判断结果` 必须二选一：`判断结果：有错误` 或 `判断结果：没有发现X错误`；无错短语必须逐字使用，不要写“没有运行时错误”等变体。
+- 若某维度无错，该维度必须写 `错误行号：无`、`错误原因：没有发现X错误`、`修改意见：无需针对X修改`。
 
-**1. 语法错误 (Syntax Error)：** 编译阶段直接报错，程序无法生成可执行文件。
-检查：括号不匹配、缺分号(C)/冒号(Python)、关键字拼写错误、引号不闭合、非法变量名、缩进错误(Python)等。
-⚠️ 能编译通过的不算语法错误（如 `scanf` 缺 `&` → 语义错误，`if(a=1)` → 语义错误，Off-by-one → 逻辑错误）。
+**四类错误严格判定标准：**
+{diagnosis_rules}
 
-**2. 运行时错误 (Runtime Error)：** 编译通过但运行时崩溃或异常终止。
-检查：空指针/野指针解引用、数组越界、除以零、栈溢出(无终止递归)、malloc返回NULL未检查、Use-After-Free、Double-Free等。
-⚠️ 未崩溃但结果错误 → 逻辑错误；根因是语义误解的（如 `scanf` 缺 `&`）→ 归语义错误。
-
-**3. 逻辑错误 (Logic Error)：** 程序正常运行不崩溃，但输出结果与题目要求不一致。
-检查：循环边界Off-by-one、条件判断写反、变量初始化位置不对、计数器未更新、过早return、算法与题意不匹配、边界条件遗漏、状态更新顺序错误等。
-⚠️ 若同时涉及语言特性误解，应在逻辑错误和语义错误两个维度分别指出。
-
-**4. 语义错误 (Semantic Error)：** 代码语法合法但实际含义与程序员意图不符，常是逻辑错误的深层根因。
-检查：赋值与比较混淆(`if(a=1)`)、取地址符遗漏(`scanf`缺`&`)、运算符优先级误解、变量作用域误解、返回值含义误用、浅拷贝/深拷贝混淆、类型隐式转换误解、指针与数组混淆、字符串API误解(`strcmp`返回值)等。
-
-**输出要求：**
-- 每个维度：有问题则标注行号并用提问引导思考，无问题则标记"✅ 未发现问题"
-- 严禁直接给出修正代码；分类严格遵循上述判定标准
-- 跨维度问题在各相关维度分别说明并注明关联
-- 最后给出1-2个引导性提问（格式"提问 1：..."），禁止使用"苏格拉底式提问"一词
-
-**【必须遵守】在诊断报告最末尾输出JSON错误定位块（用于前端高亮）：**
-
-```diagnosis-markers
-[{"type": "syntax|runtime|logic|semantic", "startLine": 行号, "endLine": 行号, "message": "错误描述"}]
-```
-type仅限syntax/runtime/logic/semantic；行号从1开始；单行时startLine=endLine；无错误输出`[]`；同一行多种错误生成多条记录；此块必须是最后输出，不可省略。
+**最终 JSON 标记要求：**
+- 只为确定存在的错误生成 marker。
+- type 只能是 syntax/runtime/logic/semantic。
+- startLine/endLine 必须是学生代码中的真实行号，单行错误 startLine=endLine。
+- 没有任何确定错误时输出空数组 []。
+- JSON 块必须放在全文最后。
 """,
                 2: """**Level 2 - 反例提示**
 你需要构造一个具体的反例，让学生看到问题。
@@ -2987,6 +3680,9 @@ type仅限syntax/runtime/logic/semantic；行号从1开始；单行时startLine=
             
             level_desc = level_descriptions.get(hint_level, level_descriptions[1])
             question_section = f"\n【学生的具体问题】：\n{specific_question}\n" if specific_question else ""
+            code_label = "【学生代码（带行号，格式为 行号 | 代码）】" if hint_level == 1 else "【学生代码】"
+            code_for_prompt = numbered_user_code if hint_level == 1 else user_code
+            code_fence_language = "" if hint_level == 1 else lang_code_block
             
             # 构建输出模板
             if hint_level == 1:
@@ -2995,22 +3691,78 @@ type仅限syntax/runtime/logic/semantic；行号从1开始；单行时startLine=
 ### 1️⃣ 语法错误 (Syntax Error)
 > 判定依据：编译阶段直接报错，程序无法生成可执行文件
 
-[检查结果：列出发现的语法错误并标注行号，说明为什么编译器会报错，或标记 ✅ 未发现问题]
+判断结果：有错误
+如果没有语法错误，则整行改为：判断结果：没有发现语法错误
+
+错误行号：
+- 第 X 行：...
+如果没有，写：无
+
+错误原因：
+...
+
+可能原因：
+...
+
+修改意见：
+...
 
 ### 2️⃣ 运行时错误 (Runtime Error)
 > 判定依据：编译通过，但运行时程序崩溃或异常终止
 
-[检查结果：列出可能的运行时错误并标注行号/行范围，说明在什么输入/条件下会崩溃，或标记 ✅ 未发现问题]
+判断结果：有错误
+如果没有运行时错误，则整行改为：判断结果：没有发现运行时错误
+
+错误行号：
+- 第 X 行：...
+如果没有，写：无
+
+错误原因：
+...
+
+可能原因：
+...
+
+修改意见：
+...
 
 ### 3️⃣ 逻辑错误 (Logic Error)
 > 判定依据：程序正常运行不崩溃，但输出结果与题目要求不一致
 
-[检查结果：列出发现的逻辑错误并标注行号/行范围/函数名，说明会导致什么样的错误结果，或标记 ✅ 未发现问题]
+判断结果：有错误
+如果没有逻辑错误，则整行改为：判断结果：没有发现逻辑错误
+
+错误行号：
+- 第 X 行：...
+如果没有，写：无
+
+错误原因：
+...
+
+可能原因：
+...
+
+修改意见：
+...
 
 ### 4️⃣ 语义错误 (Semantic Error)
 > 判定依据：代码写法合法，但实际含义与程序员意图不符
 
-[检查结果：列出发现的语义错误并标注行号，说明代码实际做了什么vs程序员可能想做什么，或标记 ✅ 未发现问题]
+判断结果：有错误
+如果没有语义错误，则整行改为：判断结果：没有发现语义错误
+
+错误行号：
+- 第 X 行：...
+如果没有，写：无
+
+错误原因：
+...
+
+可能原因：
+...
+
+修改意见：
+...
 
 ## 🤔 思考问题
 [针对发现的问题，提出1-2个引导性提问（格式为"提问 1：..."、"提问 2：..."），帮助学生自己发现并修正错误]
@@ -3053,9 +3805,9 @@ type仅限syntax/runtime/logic/semantic；行号从1开始；单行时startLine=
 
 【知识点】：{', '.join(topics)}
 
-【学生代码】：
-```{lang_code_block}
-{user_code}
+{code_label}：
+```{code_fence_language}
+{code_for_prompt}
 ```
 
 【标准答案（内部参考，绝对不要展示）】：
@@ -3126,6 +3878,20 @@ def save_diagnosis():
     return jsonify({"status": "ok"})
 
 
+@xiaohang_enhanced_bp.route('/clear_right_cache', methods=['POST'])
+def clear_right_cache():
+    """清理当前代码相关的右侧模块缓存。"""
+    session_id = session.get('xiaohang_session_id')
+    if not session_id:
+        return jsonify({"status": "no_session"})
+
+    redis_client = get_redis_client()
+    redis_client.delete(f"xiaohang_diagnosis:{session_id}")
+    redis_client.delete(f"xiaohang_hint_history:{session_id}")
+
+    return jsonify({"status": "ok"})
+
+
 @xiaohang_enhanced_bp.route('/diagnose_dimension', methods=['POST'])
 def diagnose_dimension():
     """单维度代码诊断 - 支持前端并行调用四个维度"""
@@ -3139,32 +3905,7 @@ def diagnose_dimension():
     user_code = data.get('code', '')
     dimension = data.get('dimension', '')  # syntax / runtime / logic / semantic
 
-    DIMENSION_CONFIG = {
-        'syntax': {
-            'index': '1️⃣',
-            'name': '语法错误 (Syntax Error)',
-            'criteria': '编译阶段直接报错，程序无法生成可执行文件',
-            'rule': '编译阶段直接报错，程序无法生成可执行文件。检查：括号不匹配、缺分号(C)/冒号(Python)、关键字拼写错误、引号不闭合、非法变量名、缩进错误(Python)等。⚠️ 能编译通过的不算语法错误。',
-        },
-        'runtime': {
-            'index': '2️⃣',
-            'name': '运行时错误 (Runtime Error)',
-            'criteria': '编译通过，但运行时程序崩溃或异常终止',
-            'rule': '编译通过但运行时崩溃或异常终止。检查：空指针/野指针解引用、数组越界、除以零、栈溢出、malloc返回NULL未检查、Use-After-Free、Double-Free等。⚠️ 未崩溃但结果错误属于逻辑错误。',
-        },
-        'logic': {
-            'index': '3️⃣',
-            'name': '逻辑错误 (Logic Error)',
-            'criteria': '程序正常运行不崩溃，但输出结果与题目要求不一致',
-            'rule': '程序正常运行不崩溃，但输出结果与题目要求不一致。检查：循环边界Off-by-one、条件判断写反、变量初始化位置不对、计数器未更新、过早return、算法与题意不匹配、边界条件遗漏等。',
-        },
-        'semantic': {
-            'index': '4️⃣',
-            'name': '语义错误 (Semantic Error)',
-            'criteria': '代码写法合法，但实际含义与程序员意图不符',
-            'rule': '代码语法合法但实际含义与程序员意图不符，常是逻辑错误的深层根因。检查：赋值与比较混淆、取地址符遗漏、运算符优先级误解、变量作用域误解、返回值含义误用、浅拷贝/深拷贝混淆、类型隐式转换误解等。',
-        },
-    }
+    DIMENSION_CONFIG = DIAGNOSIS_DIMENSION_CONFIG
 
     if dimension not in DIMENSION_CONFIG:
         def error_response():
@@ -3190,36 +3931,69 @@ def diagnose_dimension():
     def generate_response():
         try:
             language = session.get('xiaohang_language', 'C')
-            lang_code_block = 'c' if language == 'C' else 'python'
+            numbered_user_code = format_code_with_line_numbers(user_code)
 
-            prompt = f"""你是数据结构与算法课程的助教。请**仅**从「{cfg['name']}」这一个维度诊断学生代码。
+            prompt = f"""你是数据结构与算法课程的代码诊断助手。请**仅**从「{cfg['name']}」这一个维度诊断学生代码。
 
-**判定标准：** {cfg['rule']}
+**核心约束：**
+- 学生代码已经带有行号，格式为 `行号 | 代码`。所有错误行号必须来自这些行号。
+- 你只能判断「{cfg['cn_name']}」，不要诊断其他错误类型。
+- 只有当存在明确证据时，才能判定“有错误”。
+- 如果只是潜在风险但缺少触发条件，不能标记为确定错误，只能写在“可能原因”中。
+- 如果发现的问题更符合其他错误类型，当前维度必须输出：{cfg['no_error']}。
+- 修改意见要具体、可操作，可以指出局部修改方向，但不要直接给出完整正确答案。
+- 输出必须直接从 `## {cfg['name']}` 标题开始，不要在标题前输出总括句。
+- `判断结果` 行只能二选一：`判断结果：有错误` 或 `判断结果：{cfg['no_error']}`；如果没有该类错误，必须逐字使用 `{cfg['no_error']}`，不要写其他变体。
+- 如果没有该类错误，必须写 `错误行号：无`、`错误原因：{cfg['no_error']}`、`修改意见：无需针对{cfg['cn_name']}修改。`
+
+**判定依据：** {cfg['criteria']}
+
+{diagnosis_rules_text(cfg)}
 
 【题目】：
 {current_problem}
 
 【知识点】：{', '.join(topics)}
 
-【学生代码】：
-```{lang_code_block}
-{user_code}
+【学生代码（带行号，格式为 行号 | 代码）】：
+```
+{numbered_user_code}
 ```
 
 【标准答案（内部参考，绝对不要展示）】：
 {standard_answer if standard_answer else '暂无'}
 
-**输出要求：**
-1. 如果存在此维度的问题，标注行号并用提问引导学生思考，严禁直接给出修正代码
-2. 如果没有问题，输出"✅ 未发现问题"
-3. 在最末尾输出该维度的JSON标记（不可省略）：
+**输出格式必须严格如下：**
+
+## {cfg['name']}
+
+判断结果：有错误
+如果没有{cfg['cn_name']}，则整行改为：判断结果：{cfg['no_error']}
+
+错误行号：
+- 第 X 行：...
+如果没有，写：无
+
+错误原因：
+如果有错误，说明为什么它属于「{cfg['cn_name']}」；如果没有，写：{cfg['no_error']}。
+
+可能原因：
+说明导致该问题的可能原因；如果没有确定错误，只能写潜在风险或“无”。
+
+修改意见：
+给出具体修改方向；如果没有该类错误，写：无需针对{cfg['cn_name']}修改。
+
+**最后必须输出该维度的 JSON 标记块：**
 
 ```diagnosis-markers
-[{{"type": "{dimension}", "startLine": 行号, "endLine": 行号, "message": "错误描述"}}]
+[
+  {{"type": "{cfg['type']}", "startLine": X, "endLine": X, "message": "简短错误描述"}}
+]
 ```
-无错误时输出 `[]`。
-
-请直接输出诊断内容，不要输出标题："""
+如果没有发现该错误，JSON 必须输出：
+```diagnosis-markers
+[]
+```"""
 
             llm = get_llm(session.get('xiaohang_model', 'xhang'))
             for content_piece in llm._call(prompt):
@@ -3338,7 +4112,7 @@ def init_homework_session():
     session['xiaohang_topics'] = []
     session['xiaohang_difficulty'] = '简单'
     session['xiaohang_correct_count'] = 0
-    session['xiaohang_model'] = 'loopcoder'
+    session['xiaohang_model'] = get_current_xiaohang_model()
     session['xiaohang_language'] = 'C'
     session['xiaohang_mode'] = 'homework'  # 标记为作业模式
     session['xiaohang_homework_id'] = homework_id
@@ -3659,7 +4433,7 @@ def resume_problem(problem_id):
     session['xiaohang_difficulty'] = problem.difficulty
     session['xiaohang_language'] = problem.language
     session['xiaohang_correct_count'] = 0
-    session['xiaohang_model'] = session.get('xiaohang_model', 'loopcoder400b')
+    session['xiaohang_model'] = get_current_xiaohang_model()
     session['current_practice_problem_id'] = problem.id
 
     # 将题目数据写入 Redis 供辅导模块使用

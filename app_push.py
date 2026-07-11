@@ -99,6 +99,7 @@ DEFAULT_FALLBACK_TOPICS = ["链表", "数组", "栈"]
 
 MAX_PUSH_PROBLEMS = 5   # 每次最多推送题目数
 MIN_PUSH_PROBLEMS = 3   # 每次最少推送题目数
+PUSH_GUIDANCE_TYPES = ["思路", "框架", "伪代码", "核心语句"]
 
 # ==================== 缓存 ====================
 _student_mapping_cache = None
@@ -229,7 +230,7 @@ def load_all_diagnosis():
     每条记录额外注入 _assignment_folder 字段（作业文件夹名），
     用于后续按作业维度汇总。
 
-    使用轻量缓存：通过目录最新修改时间判断是否需要重新加载。
+    使用轻量缓存：通过目录和所有 .jsonl 文件的最新修改时间判断是否需要重新加载。
     """
     global _diagnosis_cache, _diagnosis_cache_mtime
 
@@ -237,8 +238,8 @@ def load_all_diagnosis():
         print(f"[Push] 代码诊断目录不存在: {DIAGNOSIS_DIR}")
         return []
 
-    # 检查缓存有效性（取目录下文件的最新修改时间）
-    current_mtime = os.path.getmtime(DIAGNOSIS_DIR)
+    # 检查缓存有效性（递归取所有诊断文件的最新修改时间，避免子文件更新后缓存不刷新）
+    current_mtime = get_diagnosis_latest_mtime()
     if _diagnosis_cache is not None and current_mtime <= _diagnosis_cache_mtime:
         return _diagnosis_cache
 
@@ -275,6 +276,24 @@ def load_all_diagnosis():
     _diagnosis_cache_mtime = current_mtime
     print(f"[Push] 已加载 {len(records)} 条诊断记录（来自 {DIAGNOSIS_DIR} 的所有作业文件夹）")
     return records
+
+
+def get_diagnosis_latest_mtime():
+    latest = os.path.getmtime(DIAGNOSIS_DIR)
+    for root, _, files in os.walk(DIAGNOSIS_DIR):
+        try:
+            latest = max(latest, os.path.getmtime(root))
+        except OSError:
+            pass
+        for filename in files:
+            if not filename.endswith(".jsonl"):
+                continue
+            path = os.path.join(root, filename)
+            try:
+                latest = max(latest, os.path.getmtime(path))
+            except OSError:
+                pass
+    return latest
 
 
 def get_student_diagnosis(student_id):
@@ -688,6 +707,35 @@ def select_problems_for_student(weak_points, max_count=MAX_PUSH_PROBLEMS):
     return selected
 
 
+def get_available_push_modules(problem):
+    modules = problem.get("modules") or {}
+    return [name for name in PUSH_GUIDANCE_TYPES if modules.get(name)]
+
+
+def save_push_practice_problem(student_id, topic, difficulty, problem_info):
+    """为当前推送题创建/复用 PracticeProblem，保证提交记录可关联到题目。"""
+    session.pop('current_practice_problem_id', None)
+    try:
+        from models import save_practice_problem
+        pp = save_practice_problem(
+            student_id=student_id or "anonymous",
+            topic=topic or "",
+            difficulty=difficulty or "简单",
+            problem_text=problem_info.get("problem", ""),
+            standard_answer=problem_info.get("standard_answer", ""),
+            language="C",
+            source="local_problem_bank",
+            local_problem_id=str(problem_info.get("local_problem_id", "")),
+            evaluation_mode=problem_info.get("evaluation_mode", "ai"),
+            test_cases=problem_info.get("test_cases", []),
+        )
+        session['current_practice_problem_id'] = pp.id
+        return pp.id
+    except Exception as db_err:
+        print(f"[Push] 持久化推送题失败: {db_err}")
+        return None
+
+
 # ==================== API 路由 ====================
 
 @push_bp.route('/init_push_session', methods=['POST'])
@@ -781,7 +829,7 @@ def init_push_session():
     session['xiaohang_topics'] = [p["knowledge_point"] for p in problems[:1]]
     session['xiaohang_difficulty'] = problems[0].get("difficulty", "简单") if problems else "简单"
     session['xiaohang_correct_count'] = 0
-    session['xiaohang_model'] = 'loopcoder40b'
+    session['xiaohang_model'] = session.get('xiaohang_model', 'loopcoder40b')
     session['xiaohang_language'] = 'C'
     session['push_mode'] = True
 
@@ -794,17 +842,31 @@ def init_push_session():
         # 用第一道题初始化 xiaohang 当前题（含测试用例规范化和评测模式判定）
         if problems:
             first = problems[0]
+            first_topic = first.get("knowledge_point", "")
             normalized_tc = normalize_test_cases(first.get("test_cases", []))
             problem_info = {
                 "problem": first["problem"],
                 "standard_answer": first.get("standard_answer", ""),
+                "standard_answer_language": "C",
                 "modules": first.get("modules", {}),
-                "topic": first["knowledge_point"],
+                "topics": [first_topic] if first_topic else [],
+                "topic": first_topic,
                 "difficulty": first.get("difficulty", "简单"),
                 "local_problem_id": first.get("local_problem_id", ""),
                 "test_cases": normalized_tc,
                 "evaluation_mode": "testcase" if normalized_tc else "ai",
+                "source": "push_problem_bank",
+                "push_problem_index": 0,
+                "push_mode": True,
             }
+            practice_problem_id = save_push_practice_problem(
+                student_id,
+                first_topic,
+                first.get("difficulty", "简单"),
+                problem_info
+            )
+            if practice_problem_id:
+                problem_info["practice_problem_id"] = practice_problem_id
             problem_key = f"xiaohang_problem:{session_id}"
             sync_problem_test_cases(redis_client, problem_key, problem_info)
             clear_all_guidance_outputs(session_id)
@@ -822,6 +884,7 @@ def init_push_session():
             "difficulty": p["difficulty"],
             "reason": p["reason"],
             "problem": p["problem"],    # 题目正文（前端显示需要）
+            "available_modules": get_available_push_modules(p),
         }
         for p in problems
     ]
@@ -862,7 +925,7 @@ def select_push_problem():
     3. 清空旧的模块输出缓存
     4. 将新题目写入 xiaohang_problem:{session_id}
     5. 若题目有预置模块，调用 prime_guidance_outputs_from_problem 预热
-    6. 返回 has_modules 给前端（前端据此决定是否跳过后台预生成链）
+    6. 返回 available_modules 给前端（前端据此只生成缺失模块）
     """
     from app_xiaohang_enhanced import (
         get_redis_client, prime_guidance_outputs_from_problem,
@@ -874,7 +937,12 @@ def select_push_problem():
         return jsonify({"error": "会话未初始化"}), 400
 
     data = request.get_json(silent=True) or {}
-    problem_index = data.get("problem_index", 0)
+    raw_problem_index = data.get("problem_index", 0)
+
+    try:
+        problem_index = int(raw_problem_index)
+    except (TypeError, ValueError):
+        return jsonify({"error": f"题目序号 {raw_problem_index} 无效"}), 400
 
     try:
         redis_client = get_redis_client()
@@ -884,22 +952,36 @@ def select_push_problem():
             return jsonify({"error": "推送题目列表已过期，请重新进入推送模式"}), 400
 
         problems = json.loads(raw)
-        if not isinstance(problems, list) or problem_index >= len(problems):
+        if not isinstance(problems, list) or problem_index < 0 or problem_index >= len(problems):
             return jsonify({"error": f"题目序号 {problem_index} 超出范围（共 {len(problems)} 道）"}), 400
 
         chosen = problems[problem_index]
+        chosen_topic = chosen.get("knowledge_point", "")
         normalized_tc = normalize_test_cases(chosen.get("test_cases", []))
         eval_mode = "testcase" if normalized_tc else "ai"
         problem_info = {
             "problem": chosen.get("problem", ""),
             "standard_answer": chosen.get("standard_answer", ""),
+            "standard_answer_language": "C",
             "modules": chosen.get("modules", {}),
-            "topic": chosen.get("knowledge_point", ""),
+            "topics": [chosen_topic] if chosen_topic else [],
+            "topic": chosen_topic,
             "difficulty": chosen.get("difficulty", "简单"),
             "local_problem_id": chosen.get("local_problem_id", ""),
             "test_cases": normalized_tc,
             "evaluation_mode": eval_mode,
+            "source": "push_problem_bank",
+            "push_problem_index": problem_index,
+            "push_mode": True,
         }
+        practice_problem_id = save_push_practice_problem(
+            session.get("student_id_number"),
+            chosen_topic,
+            chosen.get("difficulty", "简单"),
+            problem_info
+        )
+        if practice_problem_id:
+            problem_info["practice_problem_id"] = practice_problem_id
 
         # 清空旧模块缓存，写入新题目（sync_problem_test_cases 同时规范化并持久化到 Redis）
         clear_all_guidance_outputs(session_id)
@@ -911,13 +993,15 @@ def select_push_problem():
         session['xiaohang_difficulty'] = chosen.get("difficulty", "简单")
 
         # 预热模块（若题目有预置内容）
-        has_modules = bool(chosen.get("modules"))
+        available_modules = get_available_push_modules(chosen)
+        has_modules = bool(available_modules)
         if has_modules:
             prime_guidance_outputs_from_problem(session_id, problem_info)
 
         return jsonify({
             "success": True,
             "has_modules": has_modules,
+            "available_modules": available_modules,
             "problem_index": problem_index,
             "knowledge_point": chosen.get("knowledge_point", ""),
             "difficulty": chosen.get("difficulty", "简单"),

@@ -70,6 +70,9 @@ let homeworkMode = false;       // 是否处于作业模式
 let isPushMode = false;          // 是否处于题目推送模式
 let pushProblems = [];           // 推送模式题目列表（由 init_push_session 返回）
 let currentPushProblemIdx = 0;   // 推送模式当前题目索引
+const GUIDANCE_MODULE_TYPES = ['思路', '框架', '伪代码', '核心语句'];
+const PUSH_CHAIN_MODULE_TYPES = ['框架', '伪代码', '核心语句'];
+let pushCurrentAvailableModules = new Set(); // 当前推送题自带的题库标准模块
 let currentHomeworkId = '';      // 当前作业ID，如 'homework0'
 let currentHomeworkProblemIdx = 0; // 当前题目索引
 let homeworkHasPregenModules = false; // 当前作业题是否有预生成的教学资产
@@ -95,6 +98,17 @@ let codeIsCorrect = false;
 // 右侧模块生成锁定状态 - 代码诊断/反例/代码优化/复杂度分析互斥
 let isRightModuleGenerating = false;
 let currentRightGeneratingType = null;
+let rightModuleGenerationToken = 0;
+let rightModuleEditorChangeDisposable = null;
+let rightModuleLastObservedCode = '';
+let rightModuleServerClearTimer = null;
+let rightModuleResultCache = {
+    level1: null,
+    '反例': null,
+    level3: null,
+    '复杂度': null
+};
+const RIGHT_MODULE_STALE_ERROR = 'RIGHT_MODULE_STALE_CODE';
 
 // 模块生成锁定状态
 let isModuleGenerating = false;
@@ -153,6 +167,16 @@ function updateEvaluationModeControl(meta = {}) {
     select.value = currentEvaluationMode;
 }
 
+function syncCurrentModelFromSession(model) {
+    if (!model) return;
+    const selector = document.getElementById('model-selector');
+    if (selector && selector.querySelector(`option[value="${model}"]`)) {
+        currentModel = model;
+        selector.value = model;
+        selector.className = 'model-selector ' + model;
+    }
+}
+
 async function refreshEvaluationModeFromSession() {
     try {
         const resp = await fetch(`${API_PREFIX}/xiaohang/get_session_status`, {
@@ -161,6 +185,7 @@ async function refreshEvaluationModeFromSession() {
         if (!resp.ok) return;
         const data = await resp.json();
         updateEvaluationModeControl(data);
+        syncCurrentModelFromSession(data.model);
     } catch (err) {
         console.warn('刷新评测方式失败:', err);
     }
@@ -262,10 +287,90 @@ document.addEventListener('DOMContentLoaded', function() {
 // 进入知识点练习模式（从入口页面）
 function enterKnowledgeMode() {
     isPushMode = false;
+    unlockPushLanguageSelector();
     const badge = document.getElementById('push-mode-badge');
     if (badge) badge.classList.add('hidden');
     document.getElementById('entrance-page').classList.add('hidden');
     document.getElementById('selection-page').classList.remove('hidden');
+}
+
+function lockPushLanguageToC(resetCode = true) {
+    const selector = document.getElementById('language-selector');
+    if (!selector) return;
+    selector.value = 'c';
+    const cOption = selector.querySelector('option[value="c"]');
+    if (cOption) cOption.textContent = 'C 语言（推送固定）';
+    selector.disabled = true;
+    selector.title = '题目推送模式使用 C 语言题库，测试点评测使用 C 编译器';
+    if (monacoEditorReady && typeof MonacoEditorManager !== 'undefined') {
+        MonacoEditorManager.setLanguage('c');
+    }
+    if (resetCode) {
+        setEditorCode(getDefaultCode('c'));
+    }
+}
+
+function unlockPushLanguageSelector() {
+    const selector = document.getElementById('language-selector');
+    if (!selector) return;
+    const cOption = selector.querySelector('option[value="c"]');
+    if (cOption) cOption.textContent = 'C 语言';
+    selector.disabled = false;
+    selector.title = '';
+}
+
+function normalizeGuidanceModuleList(modules) {
+    if (!Array.isArray(modules)) return [];
+    return modules.filter(name => GUIDANCE_MODULE_TYPES.includes(name));
+}
+
+function setPushAvailableModules(modules) {
+    pushCurrentAvailableModules = new Set(normalizeGuidanceModuleList(modules));
+}
+
+function markPushAvailableModulesReady(modules = Array.from(pushCurrentAvailableModules)) {
+    const available = new Set(normalizeGuidanceModuleList(modules));
+    if (available.size === 0) return;
+
+    available.forEach(name => {
+        pregeneratedModules.add(name);
+        updateModuleButtonStatus(name, 'ready');
+    });
+
+    if (available.has('思路')) {
+        analysisGenerated = true;
+        bgAnalysisStarted = true;
+        bgAnalysisCompleted = true;
+        bgAnalysisText = '[pregenerated]';
+    }
+    if (available.has('框架')) {
+        frameworkGenerated = true;
+    }
+    if (available.has('核心语句')) {
+        bgCoreStarted = true;
+        bgCoreCompleted = true;
+        bgCoreText = '[pregenerated]';
+    }
+    if (PUSH_CHAIN_MODULE_TYPES.every(name => available.has(name))) {
+        pregenerateStarted = true;
+    }
+}
+
+function triggerPushBackgroundChain() {
+    markPushAvailableModulesReady();
+
+    if (GUIDANCE_MODULE_TYPES.every(name => pushCurrentAvailableModules.has(name))) {
+        console.log('[推送模式] 当前题已有完整题库标准教学资产，跳过后台AI链');
+        return;
+    }
+
+    if (pushCurrentAvailableModules.has('思路')) {
+        console.log('[推送模式] 已有题库智能审题，仅生成缺失的后续模块');
+        triggerPregenerateFramework();
+    } else {
+        console.log('[推送模式] 无完整题库模块，仅生成缺失的提示模块，不生成正确答案');
+        bgGenerateAnalysis();
+    }
 }
 
 // 进入题目推送模式：跳过知识点选择，根据全量代码诊断结果推送多道定制题目
@@ -312,6 +417,8 @@ async function enterPushMode() {
     isPushMode = true;
     pushProblems = data.problems || [];
     currentPushProblemIdx = 0;
+    pushCurrentAvailableModules.clear();
+    lockPushLanguageToC(true);
 
     const badge = document.getElementById('push-mode-badge');
     if (badge) badge.classList.remove('hidden');
@@ -352,18 +459,40 @@ function setupPushDifficultySelector() {
     selector.className = 'difficulty-selector 简单';
 
     selector.onchange = function() {
-        const newIdx = parseInt(this.value);
+        const newIdx = Number.parseInt(this.value, 10);
         switchPushProblem(newIdx);
     };
 }
 
 // 加载指定序号的推送题目（切换题目时的渲染逻辑）
 async function loadPushProblem(idx) {
-    if (!pushProblems || idx < 0 || idx >= pushProblems.length) return;
-    currentPushProblemIdx = idx;
+    if (!pushProblems || !Number.isInteger(idx) || idx < 0 || idx >= pushProblems.length) return false;
 
+    const previousIdx = currentPushProblemIdx;
+    const previousProblemContent = problemContent;
     const problem = pushProblems[idx];
     const display = document.getElementById('left-content-display');
+
+    try {
+        // 先同步后端当前题（含测试点、模块缓存和评测模式），成功后再渲染前端题面
+        await selectPushProblemOnBackend(idx);
+        await refreshEvaluationModeFromSession();
+    } catch (e) {
+        console.error('[推送模式] 题目切换失败:', e);
+        currentPushProblemIdx = previousIdx;
+        problemContent = previousProblemContent;
+        const selector = document.getElementById('difficulty-selector');
+        if (selector) selector.value = previousIdx;
+        if (!previousProblemContent && display) {
+            display.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px 20px;">题目切换失败，请重试</p>';
+        }
+        alert('题目切换失败，请重试');
+        return false;
+    }
+
+    currentPushProblemIdx = idx;
+    const selector = document.getElementById('difficulty-selector');
+    if (selector) selector.value = idx;
 
     // 构建推荐原因横幅
     const kp = problem.knowledge_point || '';
@@ -371,8 +500,8 @@ async function loadPushProblem(idx) {
     const reasonBanner = reason
         ? `<div class="push-reason-banner">` +
           `<span class="push-reason-icon">📊</span>` +
-          `<span class="push-reason-text">${reason}</span>` +
-          `<span class="push-kp-tag">${kp}</span>` +
+          `<span class="push-reason-text">${escapeHtml(reason)}</span>` +
+          `<span class="push-kp-tag">${escapeHtml(kp)}</span>` +
           `</div>`
         : '';
 
@@ -383,53 +512,35 @@ async function loadPushProblem(idx) {
 
     if (typeof setActiveLeftButton === 'function') setActiveLeftButton('题目');
     currentLeftType = '题目';
-
-    // 同步后端当前题目（预热模块缓存），并刷新评测模式（有测试用例时切换为 testcase 模式）
-    await selectPushProblemOnBackend(idx);
-    await refreshEvaluationModeFromSession();
+    return true;
 }
 
 // 通知后端切换当前推送题目，并根据是否有预生成模块决定后台处理方式
 async function selectPushProblemOnBackend(idx) {
-    try {
-        const resp = await fetch(`${API_PREFIX}/push/select_push_problem`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ problem_index: idx })
-        });
-        const result = await resp.json();
+    const resp = await fetch(`${API_PREFIX}/push/select_push_problem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ problem_index: idx })
+    });
+    const result = await resp.json().catch(() => ({}));
 
-        if (result.has_modules) {
-            // 有预生成教学资产，直接标记所有前置条件为已完成，禁止后台 AI 链
-            analysisGenerated = true;
-            frameworkGenerated = true;
-            bgAnalysisStarted = true;
-            bgAnalysisCompleted = true;
-            bgAnalysisText = '[pregenerated]';
-            bgCoreStarted = true;
-            bgCoreCompleted = true;
-            bgCoreText = '[pregenerated]';
-            pregenerateStarted = true;
-            pregeneratedModules.add('思路');
-            pregeneratedModules.add('框架');
-            pregeneratedModules.add('伪代码');
-            pregeneratedModules.add('核心语句');
-            ['思路', '框架', '伪代码', '核心语句'].forEach(t => updateModuleButtonStatus(t, 'ready'));
-            console.log('[推送模式] 检测到预生成教学资产，四大模块可直接使用');
-        } else {
-            // 无预生成内容，启动后台自动预生成链
-            triggerBackgroundChain();
-        }
-    } catch (e) {
-        console.error('[推送模式] selectPushProblemOnBackend 失败:', e);
-        triggerBackgroundChain();
+    if (!resp.ok || !result.success) {
+        throw new Error(result.error || '题目切换失败');
     }
+
+    const fallbackModules = pushProblems[idx] ? pushProblems[idx].available_modules : [];
+    const availableModules = normalizeGuidanceModuleList(result.available_modules || fallbackModules);
+    setPushAvailableModules(availableModules);
+    if (pushProblems[idx]) pushProblems[idx].available_modules = availableModules;
+    triggerPushBackgroundChain();
+
+    return result;
 }
 
 // 切换推送题目（与 switchHomeworkProblem 逻辑一致，完整清理后加载新题）
 async function switchPushProblem(newIdx) {
-    if (!pushProblems || newIdx < 0 || newIdx >= pushProblems.length) return;
+    if (!pushProblems || !Number.isInteger(newIdx) || newIdx < 0 || newIdx >= pushProblems.length) return;
 
     // 1. 中止所有正在进行的流式请求
     for (const [, controller] of activeAbortControllers) {
@@ -496,10 +607,7 @@ async function switchPushProblem(newIdx) {
     });
     if (typeof updateRightButtonsAfterSubmit === 'function') updateRightButtonsAfterSubmit();
 
-    // 9. 清空旧题目内容
-    problemContent = '';
-
-    // 10. 加载新题目（同步后端状态，渲染内容）
+    // 9. 加载新题目（同步后端状态，渲染内容）
     await loadPushProblem(newIdx);
 }
 
@@ -554,6 +662,8 @@ function backToSelectionPage() {
     // 重置推送模式状态，恢复难度选择器
     pushProblems = [];
     currentPushProblemIdx = 0;
+    pushCurrentAvailableModules.clear();
+    unlockPushLanguageSelector();
     restoreKnowledgeDifficultySelector();
 
     // 重置其他状态
@@ -1534,6 +1644,7 @@ async function initMonacoEditor() {
             initialCode: getDefaultCode('c')
         });
         monacoEditorReady = true;
+        bindRightModuleEditorChangeWatcher();
     } catch (error) {
         console.error('Monaco Editor 初始化失败:', error);
         fallbackToTextarea();
@@ -1564,6 +1675,9 @@ function fallbackToTextarea() {
     const container = document.getElementById('monaco-editor-container');
     container.innerHTML = `<textarea id="code-editor-fallback" style="width:100%;height:100%;background:#fff;color:#333;border:none;padding:15px;font-family:Consolas,monospace;font-size:14px;resize:none;">${getDefaultCode('c')}</textarea>`;
     monacoEditorReady = false;
+    const fallback = document.getElementById('code-editor-fallback');
+    if (fallback) fallback.addEventListener('input', handleEditorCodeChanged);
+    syncRightModuleCodeSnapshot();
 }
 
 function getEditorCode() {
@@ -1579,11 +1693,20 @@ function setEditorCode(code) {
         MonacoEditorManager.setCode(code);
     } else {
         const fallback = document.getElementById('code-editor-fallback');
-        if (fallback) fallback.value = code;
+        if (fallback) {
+            fallback.value = code;
+            handleEditorCodeChanged();
+        }
     }
 }
 
 function handleLanguageChange(lang) {
+    if (isPushMode && lang !== 'c') {
+        lockPushLanguageToC(true);
+        alert('题目推送模式仅支持 C 语言，请使用 C 代码提交。');
+        return;
+    }
+
     // 先更新Monaco编辑器的语言
     if (monacoEditorReady && typeof MonacoEditorManager !== 'undefined') {
         MonacoEditorManager.setLanguage(lang);
@@ -1605,6 +1728,7 @@ function handleLanguageChange(lang) {
 
 // 获取后端使用的语言标识（c -> C, python -> Python）
 function getBackendLanguage() {
+    if (isPushMode) return 'C';
     const lang = document.getElementById('language-selector').value;
     const langMap = { 'c': 'C', 'python': 'Python' };
     return langMap[lang] || 'C';
@@ -1621,14 +1745,7 @@ function clearEditor() {
     if (code && !confirm('确定要清空代码吗？')) return;
     const lang = document.getElementById('language-selector').value;
     setEditorCode(getDefaultCode(lang));
-    // 清除诊断标记和重置优化按钮
-    if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
-        MonacoEditorManager.clearDiagnosisMarkers();
-    }
-    diagnosisHasErrors = true;
-    codeIsCorrect = false;
-    // 恢复所有右侧按钮到初始状态
-    updateRightButtonsAfterSubmit();
+    clearRightModuleGeneratedState({ clearDisplay: true, clearServer: true });
 }
 
 
@@ -1637,16 +1754,7 @@ function clearEditor() {
 async function generateProblem() {
     const display = document.getElementById('left-content-display');
     display.innerHTML = '<p class="loading">正在生成题目...</p>';
-    
-    // 清除之前的诊断标记
-    if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
-        MonacoEditorManager.clearDiagnosisMarkers();
-    }
-    // 重置诊断状态
-    diagnosisHasErrors = true;
-    codeIsCorrect = false;
-    // 恢复所有右侧按钮到初始状态
-    updateRightButtonsAfterSubmit();
+    clearRightModuleGeneratedState({ clearDisplay: true, clearServer: true });
     
     // 重置左侧按钮状态
     setActiveLeftButton('题目');
@@ -2017,6 +2125,11 @@ function resetAllModuleButtonStatuses() {
 // 知识点模式：正确答案 & 智能审题 同时并行启动 → 代码框架
 // 作业模式：智能审题 → 代码框架
 function triggerBackgroundChain() {
+    if (isPushMode) {
+        triggerPushBackgroundChain();
+        return;
+    }
+
     // 作业模式有预生成教学资产时，跳过所有后台AI生成
     if (homeworkMode && homeworkHasPregenModules) {
         console.log('[后台预生成] 已有预生成教学资产，跳过后台AI链');
@@ -3195,6 +3308,261 @@ function updateRightButtonsAfterSubmit() {
     }
 }
 
+function getRightCacheableCode() {
+    return getEditorCode().trim();
+}
+
+function isDefaultEditorCode(code) {
+    const normalized = String(code || '').trim();
+    return normalized === getDefaultCode('c').trim() || normalized === getDefaultCode('python').trim();
+}
+
+function isValidRightModuleCode(code) {
+    const normalized = String(code || '').trim();
+    return !!normalized && !isDefaultEditorCode(normalized);
+}
+
+function getRightModuleCacheKey(code = getRightCacheableCode()) {
+    return JSON.stringify({
+        sessionId: sessionId || '',
+        problem: problemContent || '',
+        mode: isPushMode ? 'push' : (homeworkMode ? 'homework' : 'knowledge'),
+        pushIndex: isPushMode ? currentPushProblemIdx : '',
+        homework: homeworkMode ? `${currentHomeworkId}:${currentHomeworkProblemIdx}` : '',
+        language: getBackendLanguage(),
+        model: currentModel || '',
+        code: String(code || '').trim()
+    });
+}
+
+function getRightModuleCache(type, code = getRightCacheableCode()) {
+    const entry = rightModuleResultCache[type];
+    if (!entry) return null;
+    return entry.cacheKey === getRightModuleCacheKey(code) ? entry : null;
+}
+
+function setRightModuleCache(type, code, payload = {}) {
+    if (!Object.prototype.hasOwnProperty.call(rightModuleResultCache, type)) return;
+    rightModuleResultCache[type] = {
+        ...payload,
+        cacheKey: getRightModuleCacheKey(code),
+        code: String(code || '').trim(),
+        cachedAt: Date.now()
+    };
+}
+
+function resetRightModuleCaches() {
+    rightModuleResultCache = {
+        level1: null,
+        '反例': null,
+        level3: null,
+        '复杂度': null
+    };
+}
+
+function scheduleRightModuleServerCacheClear() {
+    if (!sessionId) return;
+    if (rightModuleServerClearTimer) window.clearTimeout(rightModuleServerClearTimer);
+    rightModuleServerClearTimer = window.setTimeout(() => {
+        rightModuleServerClearTimer = null;
+        fetch(`${API_PREFIX}/xiaohang/clear_right_cache`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({})
+        }).catch(err => console.warn('清理右侧模块后端缓存失败:', err));
+    }, 400);
+}
+
+function closeRightModuleModals() {
+    if (typeof closeDiagnosisReportModal === 'function') closeDiagnosisReportModal();
+    if (typeof closeCounterexampleModal === 'function') closeCounterexampleModal();
+    if (typeof closeOptimizationModal === 'function') closeOptimizationModal();
+    if (typeof closeComplexityModal === 'function') closeComplexityModal();
+}
+
+function clearRightModuleGeneratedState(options = {}) {
+    const {
+        clearDisplay = true,
+        clearServer = false,
+        resetCorrectState = true,
+        invalidateGeneration = true
+    } = options;
+
+    if (invalidateGeneration) rightModuleGenerationToken += 1;
+    resetRightModuleCaches();
+    currentDiagnosisVisualText = '';
+    currentDiagnosisVisualActive = 'syntax';
+    currentCounterexampleData = null;
+    currentComplexityData = null;
+    currentComplexityActive = 'time';
+    currentOptimizationData = null;
+    currentOptimizationActive = 'time';
+    diagnosisHasErrors = true;
+    if (resetCorrectState) codeIsCorrect = false;
+
+    if (typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.clearDiagnosisMarkers) {
+        MonacoEditorManager.clearDiagnosisMarkers();
+    }
+    closeRightModuleModals();
+
+    const display = document.getElementById('right-content-display');
+    if (clearDisplay && display) {
+        display.innerHTML = '<p style="color: #8899aa; text-align: center;">代码已修改，请重新点击上方按钮生成提示或分析结果</p>';
+    }
+
+    currentRightType = null;
+    document.querySelectorAll('.right-toolbar-left .toolbar-btn').forEach(btn => {
+        btn.classList.remove('active');
+    });
+    isRightModuleGenerating = false;
+    currentRightGeneratingType = null;
+    updateRightButtonsAfterSubmit();
+
+    if (clearServer) scheduleRightModuleServerCacheClear();
+}
+
+function syncRightModuleCodeSnapshot() {
+    rightModuleLastObservedCode = getRightCacheableCode();
+}
+
+function handleEditorCodeChanged() {
+    const nextCode = getRightCacheableCode();
+    if (nextCode === rightModuleLastObservedCode) return;
+    rightModuleLastObservedCode = nextCode;
+    clearRightModuleGeneratedState({ clearDisplay: true, clearServer: true });
+}
+
+function bindRightModuleEditorChangeWatcher() {
+    if (rightModuleEditorChangeDisposable && rightModuleEditorChangeDisposable.dispose) {
+        rightModuleEditorChangeDisposable.dispose();
+    }
+    rightModuleEditorChangeDisposable = null;
+    syncRightModuleCodeSnapshot();
+
+    if (monacoEditorReady && typeof MonacoEditorManager !== 'undefined' && MonacoEditorManager.getEditor) {
+        const editor = MonacoEditorManager.getEditor();
+        if (editor && editor.onDidChangeModelContent) {
+            rightModuleEditorChangeDisposable = editor.onDidChangeModelContent(handleEditorCodeChanged);
+        }
+    }
+}
+
+function isRightModuleGenerationCurrent(code, token) {
+    return token === rightModuleGenerationToken && getRightCacheableCode() === String(code || '').trim();
+}
+
+function isRightModuleStaleError(error) {
+    return error && error.message === RIGHT_MODULE_STALE_ERROR;
+}
+
+function assertRightModuleGenerationCurrent(code, token, reader = null) {
+    if (isRightModuleGenerationCurrent(code, token)) return true;
+    if (reader && reader.cancel) {
+        try { reader.cancel(); } catch (e) { /* ignore */ }
+    }
+    throw new Error(RIGHT_MODULE_STALE_ERROR);
+}
+
+function unlockRightModuleButtonsIfCurrent(code, token) {
+    if (isRightModuleGenerationCurrent(code, token)) {
+        unlockRightModuleButtons();
+    }
+}
+
+function renderCachedRightModule(type, entry) {
+    const display = document.getElementById('right-content-display');
+    if (!display || !entry) return false;
+
+    if (type === 'level1') {
+        const rawText = entry.rawText || '';
+        updateOptimizeButtonState(rawText);
+        applyDiagnosisToEditor(rawText);
+        currentDiagnosisVisualActive = entry.activeKey || currentDiagnosisVisualActive || 'syntax';
+        display.innerHTML = renderDiagnosisVisual(rawText, currentDiagnosisVisualActive);
+        highlightCode(display);
+        return true;
+    }
+
+    if (type === '反例') {
+        currentCounterexampleData = entry.data;
+        display.innerHTML = renderCounterexampleVisual(currentCounterexampleData);
+        highlightCode(display);
+        return true;
+    }
+
+    if (type === 'level3') {
+        currentOptimizationData = entry.data;
+        currentOptimizationActive = entry.activeKey || currentOptimizationActive || 'time';
+        display.innerHTML = renderOptimizationVisual(currentOptimizationData, currentOptimizationActive);
+        return true;
+    }
+
+    if (type === '复杂度') {
+        currentComplexityData = entry.data;
+        currentComplexityActive = entry.activeKey || currentComplexityActive || 'time';
+        display.innerHTML = renderComplexityVisual(currentComplexityData, currentComplexityActive);
+        highlightCode(display);
+        return true;
+    }
+
+    return false;
+}
+
+function inferComplexityLevel(complexity) {
+    const text = String(complexity || '').toLowerCase().replace(/\s+/g, '');
+    if (!text || text.includes('?')) return 'unknown';
+    if (/o\((1|c|constant)\)/.test(text)) return 'constant';
+    if (text.includes('nlogn') || (text.includes('n') && text.includes('log'))) return 'linearithmic';
+    if (text.includes('log')) return 'logarithmic';
+    if (/n\^?3|n\*n\*n/.test(text)) return 'cubic';
+    if (/n\^?2|n\*n/.test(text)) return 'quadratic';
+    if (/2\^n|exp/.test(text)) return 'exponential';
+    if (text.includes('n')) return 'linear';
+    return 'unknown';
+}
+
+function buildComplexityFromOptimization(optimization) {
+    if (!optimization || optimization.status === 'failed') return null;
+
+    const time = optimization.time || {};
+    const space = optimization.space || {};
+    const current = optimization.current || {};
+
+    const buildSide = (source, key, label) => {
+        const complexity = String(source.current || current[key] || 'O(?)');
+        const optimalText = source.isOptimal === false && source.optimal
+            ? `可优化到 ${source.optimal}`
+            : '当前维度已接近最优';
+        return {
+            complexity,
+            level: inferComplexityLevel(complexity),
+            reason: String(source.reason || `${label}复杂度来自代码优化分析。`),
+            steps: [
+                `${label}当前为 ${complexity}`,
+                optimalText,
+                '该结果由代码优化模块同步生成'
+            ],
+            keyLines: Array.isArray(source.keyLines) ? source.keyLines : [],
+            isOptimal: typeof source.isOptimal === 'boolean' ? source.isOptimal : null
+        };
+    };
+
+    return normalizeComplexity({
+        status: 'ok',
+        summary: String(optimization.summary || '已从代码优化模块同步复杂度分析。'),
+        time: buildSide(time, 'time', '时间'),
+        space: buildSide(space, 'space', '空间'),
+        constraints: {
+            inputSize: '题目约束未明确',
+            fits: optimization.isFullyOptimal === true ? true : null,
+            reason: optimization.isFullyOptimal === true
+                ? '代码优化分析认为当前时间和空间复杂度已经达到常见最优。'
+                : '代码优化分析已给出当前复杂度，是否满足全部约束仍需结合题面判断。'
+        }
+    });
+}
+
 function showRightContent(type) {
     // 检查右侧模块是否正在生成
     if (isRightModuleGenerating && RIGHT_LOCKABLE_MODULES.includes(type) && type !== currentRightGeneratingType) {
@@ -3214,6 +3582,22 @@ function showRightContent(type) {
         alert('请先提交代码并获得正确判定后，才能使用代码优化功能');
         return;
     }
+
+    if (RIGHT_LOCKABLE_MODULES.includes(type)) {
+        const code = getRightCacheableCode();
+        if (!isValidRightModuleCode(code)) {
+            alert('请先编写代码！');
+            return;
+        }
+
+        const cached = getRightModuleCache(type, code);
+        if (cached) {
+            setActiveRightButton(type);
+            currentRightType = type;
+            renderCachedRightModule(type, cached);
+            return;
+        }
+    }
     
     setActiveRightButton(type);
     currentRightType = type;
@@ -3221,7 +3605,7 @@ function showRightContent(type) {
     if (type === 'level1') {
         getHint(1);
     } else if (type === 'level3') {
-        getHint(3);
+        analyzeOptimization();
     } else if (type === '反例') {
         generateCounterexample();
     } else if (type === '复杂度') {
@@ -3242,8 +3626,16 @@ async function getHint(level) {
         return;
     }
 
-    // Level 1（代码诊断）使用并行四维度诊断
+    // GLM 免费接口请求频率较低，代码诊断改用单次完整诊断，避免四路并发触发 429。
     if (level === 1) {
+        const cached = getRightModuleCache('level1', code);
+        if (cached) {
+            renderCachedRightModule('level1', cached);
+            return;
+        }
+        if (currentModel === 'glm') {
+            return getHintSingleDiagnosis(code);
+        }
         return getHintParallelDiagnosis(code);
     }
 
@@ -3253,6 +3645,7 @@ async function getHint(level) {
     display.innerHTML = `<p class="loading">正在生成${levelNames[level] || 'Level ' + level}...</p>`;
 
     const lockType = level === 1 ? 'level1' : 'level3';
+    const generationToken = rightModuleGenerationToken;
     lockRightModuleButtons(lockType);
 
     try {
@@ -3275,23 +3668,452 @@ async function getHint(level) {
             const { done, value } = await reader.read();
             if (done) break;
 
+            assertRightModuleGenerationCurrent(code, generationToken, reader);
             fullText += decoder.decode(value);
             display.innerHTML = renderMarkdown(fullText);
             highlightCode(display);
         }
 
     } catch (error) {
+        if (isRightModuleStaleError(error)) return;
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c;">获取提示失败，请重试</p>';
     } finally {
-        unlockRightModuleButtons();
+        unlockRightModuleButtonsIfCurrent(code, generationToken);
     }
 }
 
-// ==================== 并行四维度代码诊断 ====================
+// ==================== 代码诊断 ====================
+
+const DIAGNOSIS_VISUAL_TYPES = [
+    {
+        key: 'syntax',
+        index: '1',
+        cn: '语法错误',
+        en: 'Syntax Error',
+        icon: '</>',
+        rgb: '239, 68, 68',
+        description: '编译器无法解析源代码，程序在生成可执行文件前就会停止。',
+        causes: ['缺少分号、括号或引号不成对', '关键字、变量名或函数名拼写错误', '声明、类型或语句结构不符合语言规范', 'Python 中缩进层级不一致'],
+        example: '#include <stdio.h>\n\nint main() {\n    printf("hello")\n    return 0;\n}',
+        advice: ['先查看编译器报错的第一处行号', '检查相邻几行的括号、分号和引号', '把代码缩小到最小可编译片段后逐步恢复']
+    },
+    {
+        key: 'runtime',
+        index: '2',
+        cn: '运行时错误',
+        en: 'Runtime Error',
+        icon: '!',
+        rgb: '245, 158, 11',
+        description: '代码可以通过编译，但运行过程中崩溃、异常退出或访问非法资源。',
+        causes: ['数组越界或访问空指针、野指针', '除以零、递归过深或栈溢出', '动态内存分配失败后继续使用', '输入格式与读取方式不匹配'],
+        example: 'int a[3] = {1, 2, 3};\nprintf("%d", a[3]);',
+        advice: ['检查所有数组下标是否在合法范围内', '对除数、指针和分配结果做保护判断', '用最小边界输入复现崩溃位置']
+    },
+    {
+        key: 'logic',
+        index: '3',
+        cn: '逻辑错误',
+        en: 'Logic Error',
+        icon: 'IF',
+        rgb: '37, 99, 235',
+        description: '程序能正常运行，但输出结果和题目要求不一致。',
+        causes: ['循环边界多一次或少一次', '条件判断方向写反', '变量初始化或更新位置错误', '算法思路与题目约束不匹配'],
+        example: 'for (int i = 0; i <= n; i++) {\n    sum += nums[i];\n}',
+        advice: ['手动跟踪一组最小样例的变量变化', '重点检查循环起点、终点和状态更新顺序', '把题目要求拆成输入、存储、处理、输出逐项对照']
+    },
+    {
+        key: 'semantic',
+        index: '4',
+        cn: '语义错误',
+        en: 'Semantic Error',
+        icon: '∴',
+        rgb: '124, 58, 237',
+        description: '代码写法可能合法，但实际含义和程序员想表达的意图不一致。',
+        causes: ['赋值与比较混淆', '函数参数含义理解错误', '取地址、指针或数组语义误用', '运算符优先级或隐式类型转换误解'],
+        example: 'int x;\nscanf("%d", x);',
+        advice: ['逐个确认表达式实际含义，而不是只看代码表面', '核对库函数参数要求和返回值含义', '对容易混淆的语言特性写一个小样例验证']
+    }
+];
+
+let currentDiagnosisVisualText = '';
+let currentDiagnosisVisualActive = 'syntax';
+let currentCounterexampleData = null;
+let currentComplexityData = null;
+let currentComplexityActive = 'time';
+let currentOptimizationData = null;
+let currentOptimizationActive = 'time';
+
+function getDiagnosisVisualType(key) {
+    return DIAGNOSIS_VISUAL_TYPES.find(item => item.key === key) || DIAGNOSIS_VISUAL_TYPES[0];
+}
+
+function escapeHtml(value) {
+    return String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function extractDiagnosisMarkers(diagnosisText) {
+    let allMarkers = [];
+    const markerBlockRegex = /```diagnosis-markers\s*\n?([\s\S]*?)```/g;
+    let blockMatch;
+    while ((blockMatch = markerBlockRegex.exec(diagnosisText || '')) !== null) {
+        try {
+            const parsed = JSON.parse(blockMatch[1].trim());
+            if (Array.isArray(parsed)) allMarkers = allMarkers.concat(parsed);
+        } catch (e) { /* 单块解析失败不影响其他块 */ }
+    }
+
+    if (allMarkers.length === 0) {
+        const jsonRegex = /```json\s*\n([\s\S]*?)\n\s*```/g;
+        let lastMatch = null;
+        let m;
+        while ((m = jsonRegex.exec(diagnosisText || '')) !== null) { lastMatch = m; }
+        if (lastMatch) {
+            try {
+                const parsed = JSON.parse(lastMatch[1].trim());
+                if (Array.isArray(parsed)) allMarkers = parsed;
+            } catch (e) { /* ignore */ }
+        }
+    }
+
+    if (allMarkers.length === 0) {
+        const match = (diagnosisText || '').match(/\[\s*\{[\s\S]*?"type"\s*:\s*"(syntax|runtime|logic|semantic)"[\s\S]*?\}\s*\]/);
+        if (match) {
+            try {
+                const parsed = JSON.parse(match[0]);
+                if (Array.isArray(parsed)) allMarkers = parsed;
+            } catch (e) { /* ignore */ }
+        }
+    }
+
+    return allMarkers;
+}
+
+function matchDiagnosisHeadingKey(line) {
+    const raw = String(line || '').trim();
+    if (!raw) return null;
+
+    const withoutMarkdown = raw.replace(/^#{1,6}\s*/, '');
+    const hasMarkdownHeading = withoutMarkdown !== raw;
+    const hasIndexPrefix = /^[1-4]/.test(withoutMarkdown) || /^[①②③④]/.test(withoutMarkdown);
+    const hasHeadingSignal = hasMarkdownHeading || hasIndexPrefix;
+    if (!hasHeadingSignal) return null;
+
+    const matched = DIAGNOSIS_VISUAL_TYPES.find(item =>
+        withoutMarkdown.includes(item.cn) || withoutMarkdown.includes(item.en)
+    );
+    return matched ? matched.key : null;
+}
+
+function getDiagnosisSections(diagnosisText) {
+    const cleanText = stripDiagnosisJson(diagnosisText || '');
+    const lines = cleanText.split('\n');
+    const headings = [];
+    let offset = 0;
+
+    for (const line of lines) {
+        const key = matchDiagnosisHeadingKey(line);
+        if (key) headings.push({ key, index: offset });
+        offset += line.length + 1;
+    }
+
+    const sections = {};
+    for (let i = 0; i < headings.length; i++) {
+        const current = headings[i];
+        const next = headings.find((item, idx) => idx > i && item.key !== current.key);
+        let endIndex = next ? next.index : cleanText.length;
+        ['\n## 🤔 思考问题', '\n## 思考问题', '\n### 思考问题'].forEach(stopToken => {
+            const stopIndex = cleanText.indexOf(stopToken, current.index);
+            if (stopIndex >= 0 && stopIndex < endIndex) endIndex = stopIndex;
+        });
+        if (!sections[current.key]) {
+            sections[current.key] = cleanText.slice(current.index, endIndex).trim();
+        }
+    }
+
+    return sections;
+}
+
+function extractDiagnosisSection(diagnosisText, key) {
+    const sections = getDiagnosisSections(diagnosisText);
+    return sections[key] || '';
+}
+
+function getDiagnosisSectionStatus(markers, key, sectionText) {
+    const count = markers.filter(marker => marker && marker.type === key).length;
+    if (count > 0) return `${count}`;
+    if (isDiagnosisSectionClear(sectionText, key)) return '0';
+    return '...';
+}
+
+function getNoErrorMessage(key) {
+    const item = getDiagnosisVisualType(key);
+    return `没有发现${item.cn}`;
+}
+
+function isDiagnosisSectionClear(sectionText, key = null) {
+    const text = sectionText || '';
+    if (!text.trim()) return false;
+
+    const resultLine = text.match(/判断结果\s*[:：]\s*([^\n]+)/);
+    if (resultLine) {
+        const value = resultLine[1].trim();
+        const hasErrorResult = value.includes('有错误');
+        const hasClearResult = /(没有|未发现|无|不存在)/.test(value);
+        if (hasErrorResult) return false;
+        if (hasClearResult) return true;
+    }
+
+    const genericClear = text.includes('未发现问题') ||
+        text.includes('未发现该错误') ||
+        text.includes('没有发现该错误') ||
+        text.includes('没有该类错误') ||
+        text.includes('不存在该类错误');
+    if (genericClear) return true;
+
+    const keys = key ? [key] : DIAGNOSIS_VISUAL_TYPES.map(item => item.key);
+    return keys.some(typeKey => {
+        const cn = getDiagnosisVisualType(typeKey).cn;
+        const patterns = [
+            new RegExp(`没有发现(?:该类|此类|明显的|确定的)?${cn}`),
+            new RegExp(`未发现(?:该类|此类|明显的|确定的)?${cn}`),
+            new RegExp(`没有(?:该类|此类|明显的|确定的)?${cn}`),
+            new RegExp(`无(?:该类|此类|明显的|确定的)?${cn}`),
+            new RegExp(`不存在(?:该类|此类|明显的|确定的)?${cn}`),
+            new RegExp(`不会(?:发生|出现|有)?${cn}`),
+        ];
+        return patterns.some(pattern => pattern.test(text));
+    });
+}
+
+function renderDiagnosisVisual(diagnosisText, activeKey = currentDiagnosisVisualActive, options = {}) {
+    currentDiagnosisVisualText = diagnosisText || '';
+    currentDiagnosisVisualActive = activeKey;
+    const isModal = !!options.isModal;
+    const markers = extractDiagnosisMarkers(currentDiagnosisVisualText);
+    const tabs = DIAGNOSIS_VISUAL_TYPES.map(item => {
+        const section = extractDiagnosisSection(currentDiagnosisVisualText, item.key);
+        const count = getDiagnosisSectionStatus(markers, item.key, section);
+        return `
+            <button class="diagnosis-tab ${item.key === activeKey ? 'active' : ''}"
+                    style="--tab-rgb:${item.rgb};"
+                    onclick="switchDiagnosisVisualTab('${item.key}')"
+                    type="button">
+                <span>${item.cn}</span>
+                <span class="diagnosis-tab-count">${count}</span>
+            </button>`;
+    }).join('');
+
+    return `
+        <div class="diagnosis-visual-shell">
+            <div class="diagnosis-visual-top">
+                <div>
+                    <h2 class="diagnosis-visual-title">代码诊断报告</h2>
+                    <div class="diagnosis-visual-subtitle">按错误类型切换查看，放大后也可以继续切换四类错误。</div>
+                </div>
+                ${isModal ? '' : '<button class="diagnosis-expand-btn diagnosis-report-expand-btn" onclick="openDiagnosisReportModal()" type="button">放大</button>'}
+            </div>
+            <div class="diagnosis-tabs" role="tablist">${tabs}</div>
+            ${renderDiagnosisCard(activeKey, currentDiagnosisVisualText)}
+        </div>`;
+}
+
+function renderDiagnosisCard(key, diagnosisText) {
+    const item = getDiagnosisVisualType(key);
+    const markers = extractDiagnosisMarkers(diagnosisText || '');
+    const sectionText = extractDiagnosisSection(diagnosisText || '', key);
+    const relatedMarkers = markers.filter(marker => marker && marker.type === key);
+    const isClear = relatedMarkers.length === 0 && isDiagnosisSectionClear(sectionText, key);
+    const liveText = sectionText || `暂未收到${item.cn}的诊断内容`;
+    const relatedLines = markers
+        .filter(marker => marker && marker.type === key && marker.startLine)
+        .map(marker => marker.endLine && marker.endLine !== marker.startLine ? `${marker.startLine}-${marker.endLine}` : `${marker.startLine}`);
+    const lineSummary = relatedLines.length ? `关联行：${[...new Set(relatedLines)].join('、')}` : '暂未定位到具体行';
+
+    if (isClear) {
+        const clearMessage = getNoErrorMessage(key);
+        return `
+        <article class="diagnosis-card diagnosis-card--${item.key} diagnosis-card--clear">
+            <div class="diagnosis-card-inner">
+                <div class="diagnosis-card-header">
+                    <div class="diagnosis-card-heading">
+                        <div class="diagnosis-icon">✓</div>
+                        <div class="diagnosis-title-group">
+                            <h3 class="diagnosis-title-cn">${item.cn}</h3>
+                            <div class="diagnosis-title-en">${item.en}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="diagnosis-summary diagnosis-summary-clear">
+                    <strong>${clearMessage}</strong><br>
+                    当前诊断未确认该类错误。
+                </div>
+                <section class="diagnosis-info-block wide diagnosis-clear-state">
+                    <div class="diagnosis-info-title">本次诊断结果</div>
+                    <div class="diagnosis-clear-message">
+                        <div>${clearMessage}</div>
+                        <div>错误行号：无</div>
+                        <div>修改意见：无需针对${item.cn}修改。</div>
+                    </div>
+                </section>
+            </div>
+        </article>`;
+    }
+
+    return `
+        <article class="diagnosis-card diagnosis-card--${item.key}">
+            <div class="diagnosis-card-inner">
+                <div class="diagnosis-card-header">
+                    <div class="diagnosis-card-heading">
+                        <div class="diagnosis-icon">${escapeHtml(item.icon)}</div>
+                        <div class="diagnosis-title-group">
+                            <h3 class="diagnosis-title-cn">${item.cn}</h3>
+                            <div class="diagnosis-title-en">${item.en}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="diagnosis-summary">${item.description}<br><strong>${lineSummary}</strong></div>
+                <div class="diagnosis-card-grid">
+                    <section class="diagnosis-info-block">
+                        <div class="diagnosis-info-title">可能原因</div>
+                        <ul>${item.causes.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>
+                    </section>
+                    <section class="diagnosis-info-block">
+                        <div class="diagnosis-info-title">修复建议</div>
+                        <ul>${item.advice.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>
+                    </section>
+                    <section class="diagnosis-info-block wide">
+                        <div class="diagnosis-info-title">示例代码片段</div>
+                        <pre class="diagnosis-example"><code>${escapeHtml(item.example)}</code></pre>
+                    </section>
+                    <section class="diagnosis-info-block wide">
+                        <div class="diagnosis-info-title">本次诊断</div>
+                        <div class="diagnosis-live-content">${renderMarkdown(liveText)}</div>
+                    </section>
+                </div>
+            </div>
+        </article>`;
+}
+
+function switchDiagnosisVisualTab(key) {
+    const display = document.getElementById('right-content-display');
+    currentDiagnosisVisualActive = key;
+    if (display) {
+        display.innerHTML = renderDiagnosisVisual(currentDiagnosisVisualText, key);
+        highlightCode(display);
+    }
+
+    const modalPanel = document.querySelector('#diagnosis-modal-overlay.active .diagnosis-modal-panel');
+    if (modalPanel) {
+        modalPanel.innerHTML = renderDiagnosisModalContent();
+        highlightCode(modalPanel);
+    }
+}
+
+function ensureDiagnosisModalRoot() {
+    let modal = document.getElementById('diagnosis-modal-overlay');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'diagnosis-modal-overlay';
+        modal.className = 'diagnosis-modal-overlay';
+        modal.addEventListener('click', event => {
+            if (event.target === modal) closeDiagnosisReportModal();
+        });
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function renderDiagnosisModalContent() {
+    return `
+            <div class="diagnosis-modal-header">
+                <button class="diagnosis-modal-close" onclick="closeDiagnosisReportModal()" type="button">关闭</button>
+            </div>
+            ${renderDiagnosisVisual(currentDiagnosisVisualText, currentDiagnosisVisualActive, { isModal: true })}`;
+}
+
+function openDiagnosisReportModal() {
+    const modal = ensureDiagnosisModalRoot();
+    modal.innerHTML = `
+        <div class="diagnosis-modal-panel" role="dialog" aria-modal="true" aria-label="代码诊断报告">
+            ${renderDiagnosisModalContent()}
+        </div>`;
+    modal.classList.add('active');
+    document.body.style.overflow = 'hidden';
+    highlightCode(modal);
+}
+
+function closeDiagnosisReportModal() {
+    const modal = document.getElementById('diagnosis-modal-overlay');
+    if (modal) {
+        modal.classList.remove('active');
+        modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+}
+
+async function getHintSingleDiagnosis(code) {
+    const display = document.getElementById('right-content-display');
+    display.innerHTML = '<p class="loading">正在生成代码诊断...</p>';
+    const generationToken = rightModuleGenerationToken;
+    lockRightModuleButtons('level1');
+
+    let fullText = '';
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/get_hint`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ level: 1, code })
+        });
+
+        if (!response.ok) throw new Error('代码诊断失败');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        display.innerHTML = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            assertRightModuleGenerationCurrent(code, generationToken, reader);
+            fullText += decoder.decode(value);
+            display.innerHTML = renderMarkdown(stripDiagnosisJson(fullText));
+            highlightCode(display);
+        }
+
+        assertRightModuleGenerationCurrent(code, generationToken);
+        updateOptimizeButtonState(fullText);
+        applyDiagnosisToEditor(fullText);
+        setRightModuleCache('level1', code, { rawText: fullText, activeKey: currentDiagnosisVisualActive });
+        display.innerHTML = renderDiagnosisVisual(fullText);
+        highlightCode(display);
+
+        fetch(`${API_PREFIX}/xiaohang/save_diagnosis`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ diagnosis: fullText })
+        }).catch(e => console.warn('保存诊断结果失败:', e));
+
+    } catch (error) {
+        if (isRightModuleStaleError(error)) return;
+        console.error('代码诊断失败:', error);
+        display.innerHTML = '<p style="color:#e74c3c;">代码诊断失败，请稍后重试</p>';
+    } finally {
+        unlockRightModuleButtonsIfCurrent(code, generationToken);
+    }
+}
 
 async function getHintParallelDiagnosis(code) {
     const display = document.getElementById('right-content-display');
+    const generationToken = rightModuleGenerationToken;
     lockRightModuleButtons('level1');
 
     const dimensions = [
@@ -3319,18 +4141,21 @@ async function getHintParallelDiagnosis(code) {
     dimensions.forEach(d => { dimTexts[d.key] = ''; });
 
     // 并行发起 4 个请求
-    const streamPromises = dimensions.map(dim => streamDimension(dim.key, code, dimTexts));
+    const streamPromises = dimensions.map(dim => streamDimension(dim.key, code, dimTexts, generationToken));
 
     try {
         await Promise.all(streamPromises);
     } catch (error) {
+        if (isRightModuleStaleError(error)) return;
         console.error('并行诊断出错:', error);
     }
 
+    if (!isRightModuleGenerationCurrent(code, generationToken)) return;
     // 全部完成后：合并四个维度的文本，进行后处理
     const mergedText = buildMergedDiagnosisText(dimensions, dimTexts);
     updateOptimizeButtonState(mergedText);
     applyDiagnosisToEditor(mergedText);
+    setRightModuleCache('level1', code, { rawText: mergedText, activeKey: currentDiagnosisVisualActive });
 
     // 后台保存合并诊断结果到 Redis（供 Level 2/3 使用，不阻塞 UI）
     fetch(`${API_PREFIX}/xiaohang/save_diagnosis`, {
@@ -3340,16 +4165,15 @@ async function getHintParallelDiagnosis(code) {
         body: JSON.stringify({ diagnosis: mergedText })
     }).catch(e => console.warn('保存诊断结果失败:', e));
 
-    // 最终渲染：去掉 JSON 标记块
-    const cleanedText = stripDiagnosisJson(mergedText);
-    display.innerHTML = renderMarkdown(cleanedText);
+    // 最终渲染：切换到可视化卡片
+    display.innerHTML = renderDiagnosisVisual(mergedText);
     highlightCode(display);
 
-    unlockRightModuleButtons();
+    unlockRightModuleButtonsIfCurrent(code, generationToken);
 }
 
 // 流式读取单个维度的诊断结果
-async function streamDimension(dimensionKey, code, dimTexts) {
+async function streamDimension(dimensionKey, code, dimTexts, generationToken) {
     const contentEl = document.getElementById(`diag-content-${dimensionKey}`);
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/diagnose_dimension`, {
@@ -3368,6 +4192,7 @@ async function streamDimension(dimensionKey, code, dimTexts) {
             const { done, value } = await reader.read();
             if (done) break;
 
+            assertRightModuleGenerationCurrent(code, generationToken, reader);
             dimTexts[dimensionKey] += decoder.decode(value);
             if (contentEl) {
                 // 实时渲染该维度（去掉 JSON 标记块以免干扰阅读）
@@ -3382,6 +4207,7 @@ async function streamDimension(dimensionKey, code, dimTexts) {
         }
 
     } catch (error) {
+        if (isRightModuleStaleError(error)) throw error;
         console.error(`维度 ${dimensionKey} 诊断失败:`, error);
         if (contentEl) {
             contentEl.innerHTML = '<p style="color:#e74c3c;">此维度诊断失败，请重试</p>';
@@ -3404,35 +4230,19 @@ function buildMergedDiagnosisText(dimensions, dimTexts) {
 function updateOptimizeButtonState(diagnosisText) {
     const optimizeBtn = document.getElementById('optimize-btn');
     if (!optimizeBtn) return;
-    
+
     // 检查四个维度是否都是"未发现问题"
-    const errorSections = ['语法错误', '运行时错误', '逻辑错误', '语义错误'];
     let allClear = true;
-    
-    for (const section of errorSections) {
-        // 查找该维度的内容区域，检查是否包含"未发现问题"
-        const sectionIndex = diagnosisText.indexOf(section);
-        if (sectionIndex === -1) {
+
+    for (const item of DIAGNOSIS_VISUAL_TYPES) {
+        const sectionContent = extractDiagnosisSection(diagnosisText, item.key);
+        if (!sectionContent) {
             // 如果找不到该维度，保守认为有错误
             allClear = false;
             break;
         }
-        // 获取该维度到下一个维度之间的文本
-        let nextSectionIndex = diagnosisText.length;
-        for (const next of errorSections) {
-            const idx = diagnosisText.indexOf(next, sectionIndex + section.length);
-            if (idx !== -1 && idx < nextSectionIndex) {
-                nextSectionIndex = idx;
-            }
-        }
-        // 也检查"思考问题"标记
-        const thinkIdx = diagnosisText.indexOf('思考问题', sectionIndex + section.length);
-        if (thinkIdx !== -1 && thinkIdx < nextSectionIndex) {
-            nextSectionIndex = thinkIdx;
-        }
-        
-        const sectionContent = diagnosisText.substring(sectionIndex, nextSectionIndex);
-        if (!sectionContent.includes('未发现问题')) {
+
+        if (!isDiagnosisSectionClear(sectionContent, item.key)) {
             allClear = false;
             break;
         }
@@ -3547,10 +4357,17 @@ async function generateCounterexample() {
         alert('请先编写代码！');
         return;
     }
+
+    const cached = getRightModuleCache('反例', code);
+    if (cached) {
+        renderCachedRightModule('反例', cached);
+        return;
+    }
     
     const display = document.getElementById('right-content-display');
     display.innerHTML = '<p class="loading">正在构造反例...</p>';
     
+    const generationToken = rightModuleGenerationToken;
     lockRightModuleButtons('反例');
     
     try {
@@ -3563,14 +4380,578 @@ async function generateCounterexample() {
         
         if (!response.ok) throw new Error('生成反例失败');
         
-        await streamResponse(response, display);
+        const fullText = await streamResponse(response, display, {
+            liveRenderer: () => '<p class="loading">正在构造最小反例，模型较慢时会多等待一会...</p>',
+            shouldContinue: () => isRightModuleGenerationCurrent(code, generationToken)
+        });
+        assertRightModuleGenerationCurrent(code, generationToken);
+        const counterexample = parseCounterexampleResponse(fullText);
+        currentCounterexampleData = counterexample;
+        setRightModuleCache('反例', code, { data: counterexample });
+        display.innerHTML = renderCounterexampleVisual(counterexample);
+        highlightCode(display);
         
     } catch (error) {
+        if (isRightModuleStaleError(error)) return;
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c;">生成反例失败，请重试</p>';
     } finally {
-        unlockRightModuleButtons();
+        unlockRightModuleButtonsIfCurrent(code, generationToken);
     }
+}
+
+function parseCounterexampleResponse(text) {
+    const raw = String(text || '').trim();
+    let jsonText = raw;
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+    if (fenced) jsonText = fenced[1].trim();
+
+    if (!jsonText.startsWith('{')) {
+        const start = jsonText.indexOf('{');
+        const end = jsonText.lastIndexOf('}');
+        if (start >= 0 && end > start) jsonText = jsonText.slice(start, end + 1);
+    }
+
+    try {
+        const parsed = JSON.parse(jsonText);
+        return normalizeCounterexample(parsed);
+    } catch (error) {
+        return normalizeCounterexample({
+            status: 'failed',
+            type: 'unknown',
+            title: '反例生成失败',
+            canRun: false,
+            input: '',
+            expectedOutput: '',
+            actualOutput: '',
+            errorLine: null,
+            reason: '模型返回内容无法解析为结构化反例，请重新生成。',
+            trace: [],
+            fixHint: '先查看代码诊断结果，再重新生成反例。'
+        });
+    }
+}
+
+function normalizeCounterexample(data) {
+    const allowedTypes = ['syntax', 'runtime', 'logic', 'semantic', 'unknown'];
+    const status = data && data.status === 'failed' ? 'failed' : 'ok';
+    const type = allowedTypes.includes(data && data.type) ? data.type : (status === 'failed' ? 'unknown' : 'logic');
+    const trace = Array.isArray(data && data.trace) ? data.trace.filter(Boolean).slice(0, 4) : [];
+    return {
+        status,
+        type,
+        title: String((data && data.title) || (status === 'failed' ? '反例生成失败' : (type === 'syntax' ? '无法生成输入反例' : '最小反例'))),
+        canRun: status === 'ok' && !!(data && data.canRun),
+        input: status === 'ok' ? String((data && data.input) || '') : '',
+        expectedOutput: status === 'ok' ? String((data && data.expectedOutput) || '') : '',
+        actualOutput: status === 'ok' ? String((data && data.actualOutput) || '') : '',
+        errorLine: status === 'ok' && Number.isFinite(Number(data && data.errorLine)) ? Number(data.errorLine) : null,
+        reason: String((data && data.reason) || (status === 'failed' ? '模型未返回有效结构化反例。' : '该反例暴露了当前代码的问题。')),
+        trace: status === 'ok' ? trace : [],
+        fixHint: String((data && data.fixHint) || (status === 'failed' ? '请先运行代码诊断，确认主要错误类型后重新生成反例。' : '检查相关错误行并做局部修正。'))
+    };
+}
+
+function renderCounterexampleVisual(data, options = {}) {
+    if (data.status === 'failed') return renderCounterexampleFailed(data, options);
+
+    const typeMeta = data.type === 'unknown'
+        ? { cn: '未生成', rgb: '100, 116, 139' }
+        : getDiagnosisVisualType(data.type);
+    const isModal = !!options.isModal;
+    const lineText = data.errorLine ? `第 ${data.errorLine} 行` : '未定位到具体行';
+    const canRunLabel = data.canRun ? '可运行反例' : '无法进入运行阶段';
+    const traceItems = data.trace.length
+        ? data.trace.map((item, index) => `<li><span>${index + 1}</span>${escapeHtml(item)}</li>`).join('')
+        : '<li><span>1</span>暂无执行轨迹</li>';
+
+    const inputBlock = data.canRun
+        ? `<section class="counterexample-io-card">
+                <div class="counterexample-card-title">输入</div>
+                <pre><code>${escapeHtml(data.input || '无输入')}</code></pre>
+           </section>`
+        : `<section class="counterexample-io-card counterexample-blocked">
+                <div class="counterexample-card-title">输入反例</div>
+                <div class="counterexample-blocked-text">代码无法编译，暂不能构造运行输入。</div>
+           </section>`;
+
+    return `
+        <div class="counterexample-shell" style="--counter-rgb:${typeMeta.rgb};">
+            <div class="counterexample-header">
+                <div>
+                    <div class="counterexample-kicker">🎯 ${escapeHtml(canRunLabel)}</div>
+                    <h2>${escapeHtml(data.title)}</h2>
+                </div>
+                <div class="counterexample-actions">
+                    <div class="counterexample-badge">${escapeHtml(typeMeta.cn)}</div>
+                    ${isModal ? '' : '<button class="counterexample-expand-btn" onclick="openCounterexampleModal()" type="button">放大</button>'}
+                </div>
+            </div>
+
+            <div class="counterexample-summary">
+                <strong>${escapeHtml(lineText)}</strong>
+                <span>${escapeHtml(data.reason)}</span>
+            </div>
+
+            <div class="counterexample-grid">
+                ${inputBlock}
+                <section class="counterexample-io-card">
+                    <div class="counterexample-card-title">期望输出</div>
+                    <pre><code>${escapeHtml(data.expectedOutput || (data.canRun ? '无' : '无'))}</code></pre>
+                </section>
+                <section class="counterexample-io-card">
+                    <div class="counterexample-card-title">学生结果</div>
+                    <pre><code>${escapeHtml(data.actualOutput || '无法可靠推断')}</code></pre>
+                </section>
+            </div>
+
+            <section class="counterexample-trace">
+                <div class="counterexample-card-title">最小触发过程</div>
+                <ol>${traceItems}</ol>
+            </section>
+
+            <section class="counterexample-fix">
+                <div class="counterexample-card-title">修复方向</div>
+                <div>${escapeHtml(data.fixHint)}</div>
+            </section>
+        </div>`;
+}
+
+function renderCounterexampleFailed(data, options = {}) {
+    const isModal = !!options.isModal;
+    return `
+        <div class="counterexample-shell counterexample-shell--failed" style="--counter-rgb:100, 116, 139;">
+            <div class="counterexample-header">
+                <div>
+                    <div class="counterexample-kicker">🎯 未生成反例</div>
+                    <h2>${escapeHtml(data.title || '反例生成失败')}</h2>
+                </div>
+                <div class="counterexample-actions">
+                    <div class="counterexample-badge">未生成</div>
+                    ${isModal ? '' : '<button class="counterexample-expand-btn" onclick="openCounterexampleModal()" type="button">放大</button>'}
+                </div>
+            </div>
+            <div class="counterexample-summary counterexample-summary--failed">
+                <strong>未生成</strong>
+                <span>${escapeHtml(data.reason || '模型未返回有效结构化反例。')}</span>
+            </div>
+            <section class="counterexample-fix">
+                <div class="counterexample-card-title">建议</div>
+                <div>${escapeHtml(data.fixHint || '请先运行代码诊断，确认主要错误类型后重新生成反例。')}</div>
+            </section>
+        </div>`;
+}
+
+function ensureCounterexampleModalRoot() {
+    let modal = document.getElementById('counterexample-modal-overlay');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'counterexample-modal-overlay';
+        modal.className = 'diagnosis-modal-overlay counterexample-modal-overlay';
+        modal.addEventListener('click', event => {
+            if (event.target === modal) closeCounterexampleModal();
+        });
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function openCounterexampleModal() {
+    if (!currentCounterexampleData) return;
+    const modal = ensureCounterexampleModalRoot();
+    modal.innerHTML = `
+        <div class="diagnosis-modal-panel counterexample-modal-panel" role="dialog" aria-modal="true" aria-label="最小反例">
+            <div class="diagnosis-modal-header">
+                <button class="diagnosis-modal-close" onclick="closeCounterexampleModal()" type="button">关闭</button>
+            </div>
+            ${renderCounterexampleVisual(currentCounterexampleData, { isModal: true })}
+        </div>`;
+    modal.classList.add('active');
+    document.body.style.overflow = 'hidden';
+    highlightCode(modal);
+}
+
+function closeCounterexampleModal() {
+    const modal = document.getElementById('counterexample-modal-overlay');
+    if (modal) {
+        modal.classList.remove('active');
+        modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+}
+
+async function analyzeOptimization() {
+    const code = getEditorCode().trim();
+    if (!code || code === getDefaultCode('c').trim() || code === getDefaultCode('python').trim()) {
+        alert('请先编写代码！');
+        return;
+    }
+
+    const cached = getRightModuleCache('level3', code);
+    if (cached) {
+        renderCachedRightModule('level3', cached);
+        return;
+    }
+
+    const display = document.getElementById('right-content-display');
+    display.innerHTML = '<p class="loading">正在分析代码优化...</p>';
+
+    const generationToken = rightModuleGenerationToken;
+    lockRightModuleButtons('level3');
+
+    try {
+        const response = await fetch(`${API_PREFIX}/xiaohang/analyze_optimization`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ code })
+        });
+
+        if (!response.ok) throw new Error('优化分析失败');
+
+        const fullText = await streamResponse(response, display, {
+            liveRenderer: () => '<p class="loading">正在判断时间复杂度和空间复杂度是否最优，模型较慢时会多等待一会...</p>',
+            shouldContinue: () => isRightModuleGenerationCurrent(code, generationToken)
+        });
+        assertRightModuleGenerationCurrent(code, generationToken);
+        const optimization = parseOptimizationResponse(fullText);
+        currentOptimizationData = optimization;
+        currentOptimizationActive = 'time';
+        setRightModuleCache('level3', code, { data: optimization, activeKey: currentOptimizationActive });
+
+        const complexityFromOptimization = buildComplexityFromOptimization(optimization);
+        if (complexityFromOptimization) {
+            currentComplexityData = complexityFromOptimization;
+            currentComplexityActive = 'time';
+            setRightModuleCache('复杂度', code, { data: complexityFromOptimization, activeKey: currentComplexityActive });
+        }
+
+        display.innerHTML = renderOptimizationVisual(optimization);
+
+    } catch (error) {
+        if (isRightModuleStaleError(error)) return;
+        console.error('Error:', error);
+        display.innerHTML = '<p style="color: #e74c3c;">代码优化分析失败，请重试</p>';
+    } finally {
+        unlockRightModuleButtonsIfCurrent(code, generationToken);
+    }
+}
+
+const OPTIMIZATION_VISUAL_TYPES = [
+    { key: 'time', cn: '时间复杂度', en: 'Time Complexity', icon: 'T', rgb: '37, 99, 235' },
+    { key: 'space', cn: '空间复杂度', en: 'Space Complexity', icon: 'S', rgb: '16, 185, 129' }
+];
+
+function getOptimizationVisualType(key) {
+    return OPTIMIZATION_VISUAL_TYPES.find(item => item.key === key) || OPTIMIZATION_VISUAL_TYPES[0];
+}
+
+function parseOptimizationResponse(text) {
+    const raw = String(text || '').trim();
+    let jsonText = raw;
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+    if (fenced) jsonText = fenced[1].trim();
+
+    if (!jsonText.startsWith('{')) {
+        const start = jsonText.indexOf('{');
+        const end = jsonText.lastIndexOf('}');
+        if (start >= 0 && end > start) jsonText = jsonText.slice(start, end + 1);
+    }
+
+    try {
+        return normalizeOptimization(JSON.parse(jsonText));
+    } catch (error) {
+        return normalizeOptimization({
+            status: 'failed',
+            summary: '模型返回内容无法解析为结构化优化分析，请重新分析。'
+        });
+    }
+}
+
+function normalizeOptimizationSide(data, fallbackLabel) {
+    const source = data && typeof data === 'object' ? data : {};
+    const keyLines = Array.isArray(source.keyLines)
+        ? source.keyLines
+            .map(line => Number(line))
+            .filter(line => Number.isFinite(line) && line > 0)
+            .filter((line, index, list) => list.indexOf(line) === index)
+            .slice(0, 8)
+        : [];
+
+    return {
+        isOptimal: typeof source.isOptimal === 'boolean' ? source.isOptimal : false,
+        current: String(source.current || 'O(?)'),
+        optimal: String(source.optimal || source.current || 'O(?)'),
+        reason: String(source.reason || `${fallbackLabel}优化判断不足。`),
+        keyLines
+    };
+}
+
+function normalizeOptimizationSuggestion(item) {
+    const source = item && typeof item === 'object' ? item : {};
+    const keyLines = Array.isArray(source.keyLines)
+        ? source.keyLines
+            .map(line => Number(line))
+            .filter(line => Number.isFinite(line) && line > 0)
+            .filter((line, index, list) => list.indexOf(line) === index)
+            .slice(0, 8)
+        : [];
+    return {
+        title: String(source.title || '优化建议'),
+        impact: String(source.impact || '复杂度影响未明确'),
+        tradeoff: String(source.tradeoff || '无明显取舍'),
+        keyLines,
+        reason: String(source.reason || '该位置可能存在可优化空间。'),
+        codeSnippet: String(source.codeSnippet || '')
+    };
+}
+
+function normalizeOptimization(data) {
+    const source = data && typeof data === 'object' ? data : {};
+    if (source.status === 'failed') {
+        return {
+            status: 'failed',
+            summary: String(source.summary || source.reason || '模型未返回有效结构化优化分析。'),
+            isFullyOptimal: false,
+            current: { time: 'O(?)', space: 'O(?)' },
+            optimal: { time: 'O(?)', space: 'O(?)' },
+            time: null,
+            space: null,
+            suggestions: []
+        };
+    }
+
+    const time = normalizeOptimizationSide(source.time, '时间复杂度');
+    const space = normalizeOptimizationSide(source.space, '空间复杂度');
+    const current = source.current && typeof source.current === 'object' ? source.current : {};
+    const optimal = source.optimal && typeof source.optimal === 'object' ? source.optimal : {};
+    const isFullyOptimal = typeof source.isFullyOptimal === 'boolean'
+        ? source.isFullyOptimal || (time.isOptimal && space.isOptimal)
+        : (time.isOptimal && space.isOptimal);
+    const suggestions = isFullyOptimal
+        ? []
+        : (Array.isArray(source.suggestions) ? source.suggestions.map(normalizeOptimizationSuggestion).slice(0, 2) : []);
+
+    return {
+        status: 'ok',
+        summary: isFullyOptimal ? '复杂度已经最优，无需优化' : String(source.summary || '当前代码仍有复杂度优化空间。'),
+        isFullyOptimal,
+        current: {
+            time: String(current.time || time.current),
+            space: String(current.space || space.current)
+        },
+        optimal: {
+            time: String(optimal.time || time.optimal),
+            space: String(optimal.space || space.optimal)
+        },
+        time,
+        space,
+        suggestions
+    };
+}
+
+function renderOptimizationVisual(data, activeKey = currentOptimizationActive, options = {}) {
+    currentOptimizationData = data;
+    currentOptimizationActive = activeKey === 'space' ? 'space' : 'time';
+    const isModal = !!options.isModal;
+
+    if (!data || data.status === 'failed') {
+        return renderOptimizationFailed(data || {}, options);
+    }
+
+    const activeMeta = getOptimizationVisualType(currentOptimizationActive);
+    const statusLabel = data.isFullyOptimal
+        ? '复杂度已最优'
+        : (!data.time.isOptimal && !data.space.isOptimal ? '时间/空间可优化' : (!data.time.isOptimal ? '时间可优化' : '空间可优化'));
+    const tabs = OPTIMIZATION_VISUAL_TYPES.map(item => {
+        const metric = data[item.key] || {};
+        const value = metric.isOptimal ? metric.current : `${metric.current} → ${metric.optimal}`;
+        return `
+            <button class="optimization-tab ${item.key === currentOptimizationActive ? 'active' : ''}"
+                    style="--optimization-rgb:${item.rgb};"
+                    onclick="switchOptimizationTab('${item.key}')"
+                    type="button">
+                <span>${item.cn}</span>
+                <span class="optimization-tab-value">${escapeHtml(value)}</span>
+            </button>`;
+    }).join('');
+
+    return `
+        <div class="optimization-shell ${data.isFullyOptimal ? 'optimization-shell--optimal' : ''}" style="--optimization-rgb:${activeMeta.rgb};">
+            <div class="optimization-top">
+                <div>
+                    <div class="optimization-kicker">代码优化</div>
+                    <h2 class="optimization-title">复杂度优化报告</h2>
+                    <div class="optimization-subtitle">${escapeHtml(data.summary)}</div>
+                </div>
+                <div class="optimization-actions">
+                    <div class="optimization-status">${escapeHtml(statusLabel)}</div>
+                    ${isModal ? '' : '<button class="optimization-expand-btn" onclick="openOptimizationModal()" type="button">放大</button>'}
+                </div>
+            </div>
+            <div class="optimization-tabs" role="tablist">${tabs}</div>
+            <div class="optimization-overview">
+                <span>当前：时间 ${escapeHtml(data.current.time)} / 空间 ${escapeHtml(data.current.space)}</span>
+                <strong>${data.isFullyOptimal ? '无需优化' : '目标最优'}</strong>
+                <span>最优：时间 ${escapeHtml(data.optimal.time)} / 空间 ${escapeHtml(data.optimal.space)}</span>
+            </div>
+            ${renderOptimizationMetricCard(currentOptimizationActive, data)}
+        </div>`;
+}
+
+function renderOptimizationMetricCard(key, data) {
+    const meta = getOptimizationVisualType(key);
+    const metric = normalizeOptimizationSide(data[key], meta.cn);
+    const lineBadges = metric.keyLines.length
+        ? metric.keyLines.map(line => `<span>第 ${line} 行</span>`).join('')
+        : '<span>未定位到关键行</span>';
+    const suggestionList = data.isFullyOptimal || metric.isOptimal
+        ? ''
+        : renderOptimizationSuggestions(data.suggestions);
+
+    return `
+        <article class="optimization-card">
+            <div class="optimization-card-header">
+                <div class="optimization-icon">${meta.icon}</div>
+                <div>
+                    <h3>${meta.cn}</h3>
+                    <div>${meta.en}</div>
+                </div>
+                <div class="optimization-score ${metric.isOptimal ? 'optimal' : ''}">
+                    ${metric.isOptimal ? '已最优' : '可优化'}
+                </div>
+            </div>
+
+            <div class="optimization-compare-grid">
+                <section>
+                    <div>当前复杂度</div>
+                    <strong>${escapeHtml(metric.current)}</strong>
+                </section>
+                <section>
+                    <div>最优复杂度</div>
+                    <strong>${escapeHtml(metric.optimal)}</strong>
+                </section>
+            </div>
+
+            <div class="optimization-summary">${escapeHtml(metric.reason)}</div>
+
+            <div class="optimization-info-grid">
+                <section class="optimization-info-block">
+                    <div class="optimization-info-title">关键行</div>
+                    <div class="optimization-lines">${lineBadges}</div>
+                </section>
+                <section class="optimization-info-block">
+                    <div class="optimization-info-title">${metric.isOptimal ? '结论' : '必要说明'}</div>
+                    <div class="optimization-note">${metric.isOptimal ? '该维度已经达到当前题目的最优复杂度，无需针对该维度优化。' : '该维度仍存在优化空间，请优先关注复杂度变化和取舍。'}</div>
+                </section>
+            </div>
+
+            ${suggestionList}
+        </article>`;
+}
+
+function renderOptimizationSuggestions(suggestions) {
+    if (!suggestions || suggestions.length === 0) {
+        return `
+            <section class="optimization-suggestions">
+                <div class="optimization-info-title">优化建议</div>
+                <div class="optimization-note">模型未给出可靠局部代码片段，请根据上方复杂度原因调整算法思路。</div>
+            </section>`;
+    }
+
+    return `
+        <section class="optimization-suggestions">
+            <div class="optimization-info-title">优化建议</div>
+            <div class="optimization-suggestion-list">
+                ${suggestions.map(item => `
+                    <article class="optimization-suggestion-item">
+                        <h4>${escapeHtml(item.title)}</h4>
+                        <div class="optimization-suggestion-meta">${escapeHtml(item.impact)}</div>
+                        <p>${escapeHtml(item.reason)}</p>
+                        ${item.keyLines.length ? `<div class="optimization-lines optimization-suggestion-lines">${item.keyLines.map(line => `<span>第 ${line} 行</span>`).join('')}</div>` : ''}
+                        <div class="optimization-tradeoff">${escapeHtml(item.tradeoff)}</div>
+                        ${item.codeSnippet ? `<pre><code>${escapeHtml(item.codeSnippet)}</code></pre>` : ''}
+                    </article>
+                `).join('')}
+            </div>
+        </section>`;
+}
+
+function renderOptimizationFailed(data, options = {}) {
+    const isModal = !!options.isModal;
+    return `
+        <div class="optimization-shell optimization-shell--failed" style="--optimization-rgb:100, 116, 139;">
+            <div class="optimization-top">
+                <div>
+                    <div class="optimization-kicker">代码优化</div>
+                    <h2 class="optimization-title">未完成优化分析</h2>
+                    <div class="optimization-subtitle">${escapeHtml(data.summary || '模型未返回有效结构化优化分析。')}</div>
+                </div>
+                ${isModal ? '' : '<button class="optimization-expand-btn" onclick="openOptimizationModal()" type="button">放大</button>'}
+            </div>
+            <div class="optimization-overview optimization-overview--failed">
+                <strong>建议</strong>
+                <span>请检查模型接口是否返回完整 JSON，或稍后重新分析。</span>
+            </div>
+        </div>`;
+}
+
+function switchOptimizationTab(key) {
+    if (!currentOptimizationData) return;
+    currentOptimizationActive = key === 'space' ? 'space' : 'time';
+
+    const display = document.getElementById('right-content-display');
+    if (display) {
+        display.innerHTML = renderOptimizationVisual(currentOptimizationData, currentOptimizationActive);
+    }
+
+    const modalPanel = document.querySelector('#optimization-modal-overlay.active .diagnosis-modal-panel');
+    if (modalPanel) {
+        modalPanel.innerHTML = renderOptimizationModalContent();
+    }
+}
+
+function ensureOptimizationModalRoot() {
+    let modal = document.getElementById('optimization-modal-overlay');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'optimization-modal-overlay';
+        modal.className = 'diagnosis-modal-overlay optimization-modal-overlay';
+        modal.addEventListener('click', event => {
+            if (event.target === modal) closeOptimizationModal();
+        });
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function renderOptimizationModalContent() {
+    return `
+        <div class="diagnosis-modal-header">
+            <button class="diagnosis-modal-close" onclick="closeOptimizationModal()" type="button">关闭</button>
+        </div>
+        ${renderOptimizationVisual(currentOptimizationData, currentOptimizationActive, { isModal: true })}`;
+}
+
+function openOptimizationModal() {
+    if (!currentOptimizationData) return;
+    const modal = ensureOptimizationModalRoot();
+    modal.innerHTML = `
+        <div class="diagnosis-modal-panel optimization-modal-panel" role="dialog" aria-modal="true" aria-label="代码优化报告">
+            ${renderOptimizationModalContent()}
+        </div>`;
+    modal.classList.add('active');
+    document.body.style.overflow = 'hidden';
+    highlightCode(modal);
+}
+
+function closeOptimizationModal() {
+    const modal = document.getElementById('optimization-modal-overlay');
+    if (modal) {
+        modal.classList.remove('active');
+        modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
 }
 
 async function analyzeComplexity() {
@@ -3579,12 +4960,19 @@ async function analyzeComplexity() {
         alert('请先编写代码！');
         return;
     }
+
+    const cached = getRightModuleCache('复杂度', code);
+    if (cached) {
+        renderCachedRightModule('复杂度', cached);
+        return;
+    }
     
     const display = document.getElementById('right-content-display');
     display.innerHTML = '<p class="loading">正在分析复杂度...</p>';
     
+    const generationToken = rightModuleGenerationToken;
     lockRightModuleButtons('复杂度');
-    
+
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/analyze_complexity`, {
             method: 'POST',
@@ -3595,16 +4983,295 @@ async function analyzeComplexity() {
         
         if (!response.ok) throw new Error('分析失败');
         
-        await streamResponse(response, display);
-        renderMath(display);
-        applyComplexityReportStyle(display);
+        const fullText = await streamResponse(response, display, {
+            liveRenderer: () => '<p class="loading">正在分析时间复杂度和空间复杂度，模型较慢时会多等待一会...</p>',
+            shouldContinue: () => isRightModuleGenerationCurrent(code, generationToken)
+        });
+        assertRightModuleGenerationCurrent(code, generationToken);
+        const complexity = parseComplexityResponse(fullText);
+        currentComplexityData = complexity;
+        currentComplexityActive = 'time';
+        setRightModuleCache('复杂度', code, { data: complexity, activeKey: currentComplexityActive });
+        display.innerHTML = renderComplexityVisual(complexity);
         
     } catch (error) {
+        if (isRightModuleStaleError(error)) return;
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c;">分析失败，请重试</p>';
     } finally {
-        unlockRightModuleButtons();
+        unlockRightModuleButtonsIfCurrent(code, generationToken);
     }
+}
+
+const COMPLEXITY_VISUAL_TYPES = [
+    { key: 'time', cn: '时间复杂度', en: 'Time Complexity', icon: 'T', rgb: '245, 158, 11' },
+    { key: 'space', cn: '空间复杂度', en: 'Space Complexity', icon: 'S', rgb: '16, 185, 129' }
+];
+
+function getComplexityVisualType(key) {
+    return COMPLEXITY_VISUAL_TYPES.find(item => item.key === key) || COMPLEXITY_VISUAL_TYPES[0];
+}
+
+function parseComplexityResponse(text) {
+    const raw = String(text || '').trim();
+    let jsonText = raw;
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+    if (fenced) jsonText = fenced[1].trim();
+
+    if (!jsonText.startsWith('{')) {
+        const start = jsonText.indexOf('{');
+        const end = jsonText.lastIndexOf('}');
+        if (start >= 0 && end > start) jsonText = jsonText.slice(start, end + 1);
+    }
+
+    try {
+        return normalizeComplexity(JSON.parse(jsonText));
+    } catch (error) {
+        return normalizeComplexity({
+            status: 'failed',
+            summary: '模型返回内容无法解析为结构化复杂度分析，请重新分析。'
+        });
+    }
+}
+
+function normalizeComplexitySide(data, fallbackLabel) {
+    const source = data && typeof data === 'object' ? data : {};
+    const steps = Array.isArray(source.steps) ? source.steps.filter(Boolean).slice(0, 4) : [];
+    const keyLines = Array.isArray(source.keyLines)
+        ? source.keyLines
+            .map(line => Number(line))
+            .filter(line => Number.isFinite(line) && line > 0)
+            .filter((line, index, list) => list.indexOf(line) === index)
+            .slice(0, 8)
+        : [];
+    const allowedLevels = ['constant', 'logarithmic', 'linear', 'linearithmic', 'quadratic', 'cubic', 'exponential', 'unknown'];
+    const level = allowedLevels.includes(source.level) ? source.level : 'unknown';
+    const isOptimal = typeof source.isOptimal === 'boolean' ? source.isOptimal : null;
+
+    return {
+        complexity: String(source.complexity || 'O(?)'),
+        level,
+        reason: String(source.reason || `${fallbackLabel}暂未可靠判断。`),
+        steps,
+        keyLines,
+        isOptimal
+    };
+}
+
+function normalizeComplexity(data) {
+    const source = data && typeof data === 'object' ? data : {};
+    if (source.status === 'failed') {
+        return {
+            status: 'failed',
+            summary: String(source.summary || source.reason || '模型未返回有效结构化复杂度分析。'),
+            time: null,
+            space: null,
+            constraints: {
+                inputSize: '无法判断',
+                fits: null,
+                reason: '请重新分析复杂度。'
+            }
+        };
+    }
+
+    const constraints = source.constraints && typeof source.constraints === 'object' ? source.constraints : {};
+    return {
+        status: 'ok',
+        summary: String(source.summary || '已完成时间复杂度和空间复杂度分析。'),
+        time: normalizeComplexitySide(source.time, '时间复杂度'),
+        space: normalizeComplexitySide(source.space, '空间复杂度'),
+        constraints: {
+            inputSize: String(constraints.inputSize || '题目约束未明确'),
+            fits: typeof constraints.fits === 'boolean' ? constraints.fits : null,
+            reason: String(constraints.reason || '未能从题面明确判断是否满足约束。')
+        }
+    };
+}
+
+function getComplexityLevelLabel(level) {
+    const labels = {
+        constant: '常数级',
+        logarithmic: '对数级',
+        linear: '线性级',
+        linearithmic: '线性对数级',
+        quadratic: '平方级',
+        cubic: '立方级',
+        exponential: '指数级',
+        unknown: '未知'
+    };
+    return labels[level] || labels.unknown;
+}
+
+function getComplexityFitLabel(fits) {
+    if (fits === true) return '通常可通过';
+    if (fits === false) return '可能超限';
+    return '约束未明确';
+}
+
+function getComplexityOptimalLabel(isOptimal) {
+    if (isOptimal === true) return '较优';
+    if (isOptimal === false) return '可改进';
+    return '未判断';
+}
+
+function renderComplexityVisual(data, activeKey = currentComplexityActive, options = {}) {
+    currentComplexityData = data;
+    currentComplexityActive = activeKey === 'space' ? 'space' : 'time';
+    const isModal = !!options.isModal;
+
+    if (!data || data.status === 'failed') {
+        return renderComplexityFailed(data || {}, options);
+    }
+
+    const activeMeta = getComplexityVisualType(currentComplexityActive);
+    const tabs = COMPLEXITY_VISUAL_TYPES.map(item => {
+        const metric = data[item.key] || {};
+        return `
+            <button class="complexity-tab ${item.key === currentComplexityActive ? 'active' : ''}"
+                    style="--complexity-rgb:${item.rgb};"
+                    onclick="switchComplexityTab('${item.key}')"
+                    type="button">
+                <span>${item.cn}</span>
+                <span class="complexity-tab-value">${escapeHtml(metric.complexity || 'O(?)')}</span>
+            </button>`;
+    }).join('');
+
+    return `
+        <div class="complexity-visual-shell" style="--complexity-rgb:${activeMeta.rgb};">
+            <div class="complexity-visual-top">
+                <div>
+                    <div class="complexity-kicker">复杂度分析</div>
+                    <h2 class="complexity-title">时间 / 空间复杂度</h2>
+                    <div class="complexity-subtitle">${escapeHtml(data.summary)}</div>
+                </div>
+                ${isModal ? '' : '<button class="complexity-expand-btn" onclick="openComplexityModal()" type="button">放大</button>'}
+            </div>
+            <div class="complexity-tabs" role="tablist">${tabs}</div>
+            <div class="complexity-overview">
+                <span>题目规模：${escapeHtml(data.constraints.inputSize)}</span>
+                <strong>${escapeHtml(getComplexityFitLabel(data.constraints.fits))}</strong>
+                <span>${escapeHtml(data.constraints.reason)}</span>
+            </div>
+            ${renderComplexityMetricCard(currentComplexityActive, data[currentComplexityActive], data.constraints)}
+        </div>`;
+}
+
+function renderComplexityMetricCard(key, metric, constraints) {
+    const meta = getComplexityVisualType(key);
+    const safeMetric = normalizeComplexitySide(metric, meta.cn);
+    const lineBadges = safeMetric.keyLines.length
+        ? safeMetric.keyLines.map(line => `<span>第 ${line} 行</span>`).join('')
+        : '<span>未定位到关键行</span>';
+    const steps = safeMetric.steps.length
+        ? safeMetric.steps.map((step, index) => `<li><span>${index + 1}</span>${escapeHtml(step)}</li>`).join('')
+        : '<li><span>1</span>暂无可视化推导步骤</li>';
+
+    return `
+        <article class="complexity-card">
+            <div class="complexity-card-header">
+                <div class="complexity-icon">${meta.icon}</div>
+                <div>
+                    <h3>${meta.cn}</h3>
+                    <div>${meta.en}</div>
+                </div>
+                <div class="complexity-score">${escapeHtml(safeMetric.complexity)}</div>
+            </div>
+
+            <div class="complexity-pill-row">
+                <span class="complexity-pill">${escapeHtml(getComplexityLevelLabel(safeMetric.level))}</span>
+                <span class="complexity-pill">${escapeHtml(getComplexityOptimalLabel(safeMetric.isOptimal))}</span>
+                <span class="complexity-pill">${escapeHtml(getComplexityFitLabel(constraints && constraints.fits))}</span>
+            </div>
+
+            <div class="complexity-summary">${escapeHtml(safeMetric.reason)}</div>
+
+            <div class="complexity-card-grid">
+                <section class="complexity-info-block">
+                    <div class="complexity-info-title">关键行</div>
+                    <div class="complexity-lines">${lineBadges}</div>
+                </section>
+                <section class="complexity-info-block">
+                    <div class="complexity-info-title">推导过程</div>
+                    <ol class="complexity-steps">${steps}</ol>
+                </section>
+            </div>
+        </article>`;
+}
+
+function renderComplexityFailed(data, options = {}) {
+    const isModal = !!options.isModal;
+    return `
+        <div class="complexity-visual-shell complexity-visual-shell--failed" style="--complexity-rgb:100, 116, 139;">
+            <div class="complexity-visual-top">
+                <div>
+                    <div class="complexity-kicker">复杂度分析</div>
+                    <h2 class="complexity-title">未完成分析</h2>
+                    <div class="complexity-subtitle">${escapeHtml(data.summary || '模型未返回有效结构化复杂度分析。')}</div>
+                </div>
+                ${isModal ? '' : '<button class="complexity-expand-btn" onclick="openComplexityModal()" type="button">放大</button>'}
+            </div>
+            <div class="complexity-overview complexity-overview--failed">
+                <strong>建议</strong>
+                <span>请检查模型接口是否返回完整 JSON，或稍后重新分析。</span>
+            </div>
+        </div>`;
+}
+
+function switchComplexityTab(key) {
+    if (!currentComplexityData) return;
+    currentComplexityActive = key === 'space' ? 'space' : 'time';
+
+    const display = document.getElementById('right-content-display');
+    if (display) {
+        display.innerHTML = renderComplexityVisual(currentComplexityData, currentComplexityActive);
+    }
+
+    const modalPanel = document.querySelector('#complexity-modal-overlay.active .diagnosis-modal-panel');
+    if (modalPanel) {
+        modalPanel.innerHTML = renderComplexityModalContent();
+    }
+}
+
+function ensureComplexityModalRoot() {
+    let modal = document.getElementById('complexity-modal-overlay');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'complexity-modal-overlay';
+        modal.className = 'diagnosis-modal-overlay complexity-modal-overlay';
+        modal.addEventListener('click', event => {
+            if (event.target === modal) closeComplexityModal();
+        });
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function renderComplexityModalContent() {
+    return `
+        <div class="diagnosis-modal-header">
+            <button class="diagnosis-modal-close" onclick="closeComplexityModal()" type="button">关闭</button>
+        </div>
+        ${renderComplexityVisual(currentComplexityData, currentComplexityActive, { isModal: true })}`;
+}
+
+function openComplexityModal() {
+    if (!currentComplexityData) return;
+    const modal = ensureComplexityModalRoot();
+    modal.innerHTML = `
+        <div class="diagnosis-modal-panel complexity-modal-panel" role="dialog" aria-modal="true" aria-label="复杂度分析">
+            ${renderComplexityModalContent()}
+        </div>`;
+    modal.classList.add('active');
+    document.body.style.overflow = 'hidden';
+}
+
+function closeComplexityModal() {
+    const modal = document.getElementById('complexity-modal-overlay');
+    if (modal) {
+        modal.classList.remove('active');
+        modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
 }
 
 // 复杂度分析报告可视化增强
@@ -3703,21 +5370,57 @@ function applyComplexityReportStyle(container) {
     renderMath(container);
 }
 
-async function streamResponse(response, display) {
+async function streamResponse(response, display, options = {}) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let fullText = '';
+    const liveRenderer = options.liveRenderer || (text => renderMarkdown(text));
+    const shouldContinue = typeof options.shouldContinue === 'function' ? options.shouldContinue : null;
+    const timeoutMs = options.timeoutMs || 0;
+    const idleTimeoutMs = options.idleTimeoutMs || 0;
+    const startedAt = Date.now();
     
     display.innerHTML = '';
     
     while (true) {
-        const { done, value } = await reader.read();
+        if (shouldContinue && !shouldContinue()) {
+            try { await reader.cancel(); } catch (e) { /* ignore */ }
+            throw new Error(RIGHT_MODULE_STALE_ERROR);
+        }
+
+        if (timeoutMs && Date.now() - startedAt > timeoutMs) {
+            try { await reader.cancel(); } catch (e) { /* ignore */ }
+            throw new Error('STREAM_TIMEOUT');
+        }
+
+        const readPromise = reader.read();
+        let timeoutHandle = null;
+        const timeoutPromise = idleTimeoutMs
+            ? new Promise((_, reject) => {
+                timeoutHandle = window.setTimeout(() => reject(new Error('STREAM_TIMEOUT')), idleTimeoutMs);
+            })
+            : null;
+        let chunk;
+        try {
+            chunk = timeoutPromise
+                ? await Promise.race([readPromise, timeoutPromise])
+                : await readPromise;
+        } finally {
+            if (timeoutHandle) window.clearTimeout(timeoutHandle);
+        }
+        const { done, value } = chunk;
         if (done) break;
+        if (shouldContinue && !shouldContinue()) {
+            try { await reader.cancel(); } catch (e) { /* ignore */ }
+            throw new Error(RIGHT_MODULE_STALE_ERROR);
+        }
         
         fullText += decoder.decode(value);
-        display.innerHTML = renderMarkdown(fullText);
+        display.innerHTML = liveRenderer(fullText);
         highlightCode(display);
     }
+
+    return fullText;
 }
 
 
@@ -4003,7 +5706,7 @@ async function onModelChange(newModel) {
         const selector = document.getElementById('model-selector');
         selector.className = 'model-selector ' + newModel;
         
-        // 切换模型后，清理所有预生成缓存并关闭已生成的面板，然后重新启动后台预生成链
+        // 切换模型后，清理前端缓存并关闭已生成面板；推送题优先恢复题库标准模块
         if (problemContent) {
             // 1. 中止所有进行中的请求
             for (const [, controller] of activeAbortControllers) {
@@ -4041,7 +5744,7 @@ async function onModelChange(newModel) {
             frameworkGenerated = false;
             resetBackgroundCache();
             
-            // 4. 重新启动后台预生成链（使用新模型重新生成）
+            // 4. 按当前模式恢复题库模块或启动缺失内容生成
             triggerBackgroundChain();
         }
         

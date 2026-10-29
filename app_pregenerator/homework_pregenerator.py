@@ -6,18 +6,22 @@ import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional
+from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 HOMEWORK_JS_PATH = os.path.join(PROJECT_ROOT, "static", "homework_data.js")
 OUTPUT_PATH = os.path.join(BASE_DIR, "homework_guidance_bank.json")
-DEFAULT_BASE_URL = ""
-DEFAULT_MODEL = ""
-DEFAULT_API_KEY = ""
+DEFAULT_BASE_URL = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+DEFAULT_MODEL = os.getenv("QWEN_MODEL", "qwen3.8-flash")
+DEFAULT_API_KEY = os.getenv("QWEN_API_KEY", "")
+
+from llm_settings import get_qwen_extra_body
 
 
 def extract_leaf_nodes_from_framework(framework_text: str) -> List[Dict[str, Any]]:
@@ -100,9 +104,10 @@ def get_model_and_helpers(model_name: str):
     from openai import OpenAI
 
     client = OpenAI(
-        api_key=os.getenv("AKR_API_KEY", DEFAULT_API_KEY),
-        base_url=os.getenv("AKR_BASE_URL", DEFAULT_BASE_URL),
+        api_key=os.getenv("QWEN_API_KEY", DEFAULT_API_KEY),
+        base_url=os.getenv("QWEN_BASE_URL", DEFAULT_BASE_URL),
     )
+    model_name = os.getenv("QWEN_MODEL", DEFAULT_MODEL)
 
     def call_llm(messages: List[Dict[str, str]], max_retries: int = 3) -> str:
         for i in range(max_retries):
@@ -112,6 +117,7 @@ def get_model_and_helpers(model_name: str):
                     messages=messages,
                     temperature=0.6,
                     timeout=120,
+                    extra_body=get_qwen_extra_body(),
                 )
                 return (response.choices[0].message.content or "").strip()
             except Exception as e:

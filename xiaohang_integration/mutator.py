@@ -2,27 +2,23 @@ import os
 import json
 from openai import OpenAI
 from dotenv import load_dotenv
+from llm_settings import get_qwen_extra_body
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(current_dir, ".env"))
+load_dotenv(os.path.join(os.path.dirname(current_dir), ".env"))
 
 MODEL_CONFIGS = {
-    "coder480b": {
-        "base_url": "https://siflow-auriga.siflow.cn/siflow/auriga/skyinfer/lzchai/iquest-no-loop/v1/8000/v1",
-        "model": "IQuest-Coder-V1-40B-Instruct"
-    },
-    "loopcoder": {
-        "base_url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model-40b/1/8010/v1",
-        "model": "LoopCoder-40B-beta"
+    "qwen38": {
+        "base_url": os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        "model": os.getenv("QWEN_MODEL", "qwen3.8-flash"),
     }
 }
 
 class ProblemMutator:
     def __init__(self):
-        # Default to loopcoder if not specified
-        self.api_key = os.getenv("OPEN_AI_API_KEY", "EMPTY")
-        # Default config
-        config = MODEL_CONFIGS["coder480b"] # Default to coder480b as per requirement
+        self.api_key = os.getenv("QWEN_API_KEY", "")
+        config = MODEL_CONFIGS["qwen38"]
         self.base_url = config["base_url"]
         self.model = config["model"]
         
@@ -32,15 +28,7 @@ class ProblemMutator:
         )
 
     def _get_client_and_model(self, model_name=None):
-        if not model_name or model_name not in MODEL_CONFIGS:
-            return self.client, self.model
-        
-        config = MODEL_CONFIGS[model_name]
-        client = OpenAI(
-            api_key=self.api_key,
-            base_url=config["base_url"]
-        )
-        return client, config["model"]
+        return self.client, self.model
 
     def _generate_standard_solution(self, title, content, model_name=None):
         """
@@ -63,7 +51,8 @@ class ProblemMutator:
         
         response = client.chat.completions.create(
             model=model,
-            messages=[{"role": "user", "content": prompt}]
+            messages=[{"role": "user", "content": prompt}],
+            extra_body=get_qwen_extra_body(),
         )
         # Basic cleanup of markdown code blocks
         code = response.choices[0].message.content.strip()
@@ -92,7 +81,7 @@ class ProblemMutator:
         """
         seed_question: dict containing original problem data
         target_type: "fill_in_the_blank", "bug_finding", etc.
-        model_name: "coder480b" or "loopcoder"
+        model_name: legacy parameter; runtime always uses Qwen 3.8
         """
         client, model = self._get_client_and_model(model_name)
         
@@ -182,7 +171,8 @@ class ProblemMutator:
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,
-                max_tokens=2000
+                max_tokens=2000,
+                extra_body=get_qwen_extra_body(),
             )
             raw_content = response.choices[0].message.content
             

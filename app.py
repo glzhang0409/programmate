@@ -1,11 +1,10 @@
 import json
-from flask import Flask, request, jsonify, Response, stream_with_context, session
+from flask import Flask, request, jsonify, Response, stream_with_context, session, redirect
 from flask_cors import CORS
 from config import OllamaLLM, XiaohangLLM, get_system_prompts, get_system_base_prompt, question_generation_prompts, exam_generation_prompt
 from config_programming_assistant import get_programming_assistant_base_prompt, get_programming_assistant_prompts
 from flask_session import Session
 from models import db, Student, AnswerRecord, KnowledgeMastery, PracticeProblem, CodeSubmission, get_or_create_student, ensure_practice_problem_schema
-import jwt as pyjwt
 import redis
 import time
 import logging
@@ -14,6 +13,12 @@ import requests
 import os
 from dotenv import load_dotenv
 import sys
+from datetime import timedelta
+from html import escape
+from sqlalchemy import text as sql_text
+from llm_settings import get_qwen_enable_thinking
+
+from cas_auth import CASAuthenticationError, build_login_url, validate_ticket
 
 # 添加项目根目录到 sys.path（确保可导入 generator_kit 等同级目录）
 project_root = os.path.dirname(os.path.abspath(__file__))
@@ -42,8 +47,9 @@ except ImportError as e:
 load_dotenv()
 
 app = Flask(__name__)
-# 启用跨域请求并允许携带凭证（用于会话 Cookie）
-CORS(app, supports_credentials=True)
+cors_origin = os.getenv('CORS_ORIGIN', '').strip()
+if cors_origin:
+    CORS(app, supports_credentials=True, origins=[cors_origin])
 
 # Redis 配置 - 使用环境变量
 redis_host = os.getenv('REDIS_HOST', 'localhost')
@@ -52,9 +58,19 @@ redis_db = int(os.getenv('REDIS_DB', 0))
 
 app.config['SESSION_TYPE'] = 'redis'
 app.config['SESSION_REDIS'] = redis.Redis(host=redis_host, port=redis_port, db=redis_db)
-# 移除会话时间过期设置，改为页面刷新重置
-# app.config['PERMANENT_SESSION_LIFETIME'] = 1800  # 会话有效期30分钟
-app.secret_key = 'your_secret_key'  # 设置密钥
+app.config['SESSION_USE_SIGNER'] = os.getenv('SESSION_USE_SIGNER', 'true').lower() == 'true'
+app.config['SESSION_COOKIE_NAME'] = 'hangfudao_session'
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', 'false').lower() == 'true'
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(
+    seconds=int(os.getenv('SESSION_LIFETIME_SECONDS', '28800'))
+)
+app.secret_key = os.getenv('SECRET_KEY', '')
+if not app.secret_key:
+    if os.getenv('FLASK_ENV', '').lower() == 'production':
+        raise RuntimeError('生产环境必须配置 SECRET_KEY')
+    app.secret_key = 'development-only-change-me'
 
 # 初始化 Session
 Session(app)
@@ -127,52 +143,17 @@ def extract_current_topic_from_messages(messages):
 
 # ---------------------- 模型映射与流式调用 ----------------------
 MODEL_ENDPOINTS = {
-    "thinking": {
-        "name": "模型一（Thinking模型）",
-        "url": "https://console.siflow.cn/siflow/longmen/skyinfer/fjing/qwen-lcb/v1/8020/v1/chat/completions",
-        "model": "model-lcb",
-    },
-    "coder32b": {
-        "name": "模型二（指令 32B）",
-        "url": "https://console.siflow.cn/siflow/auriga/skyinfer/wzhang/qwen25-coder-ins/0/30000/v1/chat/completions",
-        "model": "Qwen2.5-Coder-Instruct-32B-Arena",
-    },
-    "coder480b": {
-        "name": "模型三（480B MoE 指令）",
-        "url": "https://siflow-auriga.siflow.cn/siflow/auriga/skyinfer/lzchai/iquest-no-loop/v1/8000/v1/chat/completions",
-        "model": "IQuest-Coder-V1-40B-Instruct",
-    },
-    "coder1t": {
-        "name": "模型四（1T）",
-        "url": "https://console.siflow.cn/siflow/longmen/skyinfer/wzhang/litellm-dpsk/v1/4000/v1/chat/completions",
-        "model": "bh-code",
-    },
-    "loopcoder": {
-        "name": "模型五",
-        "url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model-40b/1/8010/v1/chat/completions",
-        "model": "LoopCoder-40B-beta",
-    },
-    "loopcoder40b": {
-        "name": "编程模型（LoopCoder-40B）",
-        "url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model-40b/1/8010/v1/chat/completions",
-        "model": "LoopCoder-40B-beta",
-    },
-    "loopcoder400b": {
-        "name": "思考模型（LoopCoder-400B）",
-        "url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model/1/8010/v1/chat/completions",
-        "model": "LoopCoder-400B-beta",
-    },
-    "glm": {
-        "name": "free模型（GLM-4.5-Flash）",
-        "url": os.getenv("ZAI_CHAT_COMPLETIONS_URL", "https://api.z.ai/api/paas/v4/chat/completions"),
-        "model": os.getenv("ZAI_GLM_MODEL", "glm-4.5-flash"),
-        "api_key_env": "ZAI_API_KEY",
+    "qwen38": {
+        "name": "Qwen 3.8 Flash",
+        "url": f"{os.getenv('QWEN_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1').rstrip('/')}/chat/completions",
+        "model": os.getenv("QWEN_MODEL", "qwen3.8-flash"),
+        "api_key_env": "QWEN_API_KEY",
     },
 }
 
 # from call_models import stream_chat_completion
 def stream_chat_completion(url, model, messages, api_key=None, timeout=0):
-    api_key = api_key if api_key is not None else os.getenv("SIFLOW_API_KEY", "EMPTY")
+    api_key = api_key if api_key is not None else os.getenv("QWEN_API_KEY", "")
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
@@ -181,6 +162,7 @@ def stream_chat_completion(url, model, messages, api_key=None, timeout=0):
         "model": model,
         "messages": messages,
         "stream": True,
+        "enable_thinking": get_qwen_enable_thinking(),
     }
     req_timeout = None if timeout == 0 else timeout
 
@@ -221,46 +203,44 @@ def stream_chat_completion(url, model, messages, api_key=None, timeout=0):
 # def xiaohang_v3():
 #     return app.send_static_file('xiaohang_v3.html')
 
-# ---------------------- JWT 鉴权（希冀平台 cgtoken） ----------------------
+# ---------------------- 北航统一身份认证（CAS 页面跳转） ----------------------
 
-def decode_cgtoken(token):
-    """解析希冀平台的 cgtoken（无密钥，仅解码 payload）"""
-    try:
-        payload = pyjwt.decode(token, options={"verify_signature": False}, algorithms=["HS256"])
-        student_id = payload.get('userid', '')
-        return payload, student_id
-    except Exception:
-        return None, None
+CAS_LOGIN_URL = os.getenv('CAS_LOGIN_URL', 'https://sso.buaa.edu.cn/login')
+CAS_VALIDATE_URL = os.getenv('CAS_VALIDATE_URL', 'https://sso.buaa.edu.cn/p3/serviceValidate')
+CAS_LOGOUT_URL = os.getenv('CAS_LOGOUT_URL', 'https://sso.buaa.edu.cn/logout')
+CAS_SERVICE_URL = os.getenv('CAS_SERVICE_URL', 'http://codementor.buaa.edu.cn/')
 
 
-@app.route('/api/auth/verify_token', methods=['POST'])
-def verify_cgtoken():
-    """验证希冀平台传来的 cgtoken，解析学号并自动注册学生"""
-    token = request.json.get('cgtoken')
-    if not token:
-        return jsonify({"error": "缺少 cgtoken"}), 400
+def _is_authenticated():
+    return bool(session.get('cas_authenticated') and session.get('student_id_number'))
 
-    payload, student_id = decode_cgtoken(token)
-    if not student_id:
-        return jsonify({"error": "token 无效或已过期"}), 401
 
-    # 自动注册/获取学生
-    student = get_or_create_student(
-        student_id=student_id,
-        name=payload.get('name', ''),
-        class_name=payload.get('class_name', '')
-    )
+@app.before_request
+def require_cas_authentication():
+    public_paths = {'/', '/logout', '/healthz', '/readyz'}
+    if request.path in public_paths:
+        return None
+    # 管理后台使用自己独立的管理员密码认证，不应被学生 CAS 登录拦截。
+    if request.path == '/admin' or request.path.startswith('/api/admin/'):
+        return None
+    if request.path.startswith('/static/'):
+        if request.path.lower().endswith('.html') and not _is_authenticated():
+            return redirect('/')
+        return None
+    if _is_authenticated():
+        return None
+    if request.path.startswith('/api/'):
+        return jsonify({"error": "未登录", "login_url": "/"}), 401
+    return redirect('/')
 
-    # 存入 session
-    session['student_id_number'] = student_id
-    session['user_id'] = student_id
 
+@app.route('/api/auth/me', methods=['GET'])
+def current_cas_user():
     return jsonify({
-        "student_id": student.student_id,
-        "name": student.name,
-        "role": payload.get('role', ''),
-        "courseid": payload.get('courseid', ''),
-        "message": "认证成功"
+        "student_id": session['student_id_number'],
+        "name": session.get('cas_name', ''),
+        "username": session.get('cas_username', ''),
+        "authenticated": True,
     })
 
 
@@ -289,9 +269,63 @@ def get_current_student_info():
 
 
 @app.route('/')
-# @app.route('/static/hangfudao.html')
 def hangfudao():
+    ticket = request.args.get('ticket', '').strip()
+    if ticket:
+        # CAS 票据只能验证一次；已有会话时清理重复访问的旧票据。
+        if _is_authenticated():
+            return redirect(CAS_SERVICE_URL, code=303)
+        try:
+            cas_user = validate_ticket(CAS_VALIDATE_URL, CAS_SERVICE_URL, ticket)
+        except CASAuthenticationError as exc:
+            message = escape(str(exc))
+            return Response(
+                f'<!doctype html><meta charset="utf-8"><title>登录失败</title>'
+                f'<h1>统一认证登录失败</h1><p>{message}</p>'
+                f'<p><a href="/">重新登录</a></p>',
+                status=401,
+                content_type='text/html; charset=utf-8',
+            )
+
+        student_id = cas_user.employee_number or cas_user.username
+        student = get_or_create_student(student_id=student_id, name=cas_user.name)
+        if cas_user.name and student.name != cas_user.name:
+            student.name = cas_user.name
+            db.session.commit()
+
+        session.clear()
+        session.permanent = True
+        session['cas_authenticated'] = True
+        session['cas_username'] = cas_user.username
+        session['cas_name'] = cas_user.name
+        session['student_id_number'] = student_id
+        session['user_id'] = student_id
+        return redirect(CAS_SERVICE_URL, code=303)
+
+    if not _is_authenticated():
+        return redirect(build_login_url(CAS_LOGIN_URL, CAS_SERVICE_URL))
     return app.send_static_file('hangfudao.html')
+
+
+@app.route('/logout', methods=['GET', 'POST'])
+def logout():
+    session.clear()
+    return redirect(CAS_LOGOUT_URL)
+
+
+@app.route('/healthz', methods=['GET'])
+def healthz():
+    return jsonify({"status": "ok"})
+
+
+@app.route('/readyz', methods=['GET'])
+def readyz():
+    try:
+        app.config['SESSION_REDIS'].ping()
+        db.session.execute(sql_text('SELECT 1'))
+        return jsonify({"status": "ready"})
+    except Exception:
+        return jsonify({"status": "not_ready"}), 503
 
 @app.route('/api/ask', methods=['POST'])
 def ask():
@@ -300,7 +334,7 @@ def ask():
     language = request.json.get('language', 'C')  # 获取语言参数，默认为C语言
     user_id = session.get('user_id', 'default_user')
     history = request.json.get('history', [])  # 获取前端传来的历史记录
-    selected_model = request.json.get('model', 'xiaohang')
+    selected_model = 'qwen38'
     
     # 获取参考答案数据
     reference_answer = request.json.get('reference_answer', '')
@@ -417,7 +451,7 @@ def ask():
                         {"role": "system", "content": "你是C语言数据结构与算法的专家。"}, # 简单 system prompt
                         {"role": "user", "content": prompt},
                     ]
-                    api_key = os.getenv(endpoint.get("api_key_env", "SIFLOW_API_KEY"), "EMPTY")
+                    api_key = os.getenv(endpoint.get("api_key_env", "QWEN_API_KEY"), "")
                     for piece in stream_chat_completion(
                         url=endpoint["url"],
                         model=endpoint["model"],
@@ -454,7 +488,7 @@ def generate_questions():
     difficulty = data.get('difficulty', 'medium')
     count = data.get('count', 3)
     topics = data.get('topics', [])
-    selected_model = data.get('model', 'coder32b')
+    selected_model = 'qwen38'
     
     # 构建提示词
     prompt = question_generation_prompts.get(question_type, question_generation_prompts['choice'])
@@ -472,7 +506,7 @@ def generate_questions():
                         {"role": "system", "content": "你是C语言数据结构与算法的出题专家，请严格按输出格式生成题目并使用中文回答。"},
                         {"role": "user", "content": prompt},
                     ]
-                    api_key = os.getenv(endpoint.get("api_key_env", "SIFLOW_API_KEY"), "EMPTY")
+                    api_key = os.getenv(endpoint.get("api_key_env", "QWEN_API_KEY"), "")
                     for piece in stream_chat_completion(
                         url=endpoint["url"],
                         model=endpoint["model"],
@@ -640,7 +674,7 @@ def xiaohang_generate_problem():
         tag = data.get('tag', 'Array')
         difficulty_str = data.get('difficulty', 'Easy')
         problem_type_str = data.get('problem_type', 'fill_in_the_blank')
-        model = data.get('model', 'coder480b')
+        model = 'qwen38'
 
         # Map string to Enum
         try:
@@ -801,4 +835,8 @@ def get_history_records():
 
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(
+        debug=os.getenv('FLASK_DEBUG', 'false').lower() == 'true',
+        host='0.0.0.0',
+        port=5000,
+    )

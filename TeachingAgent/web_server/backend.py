@@ -57,9 +57,9 @@ app.add_middleware(
 )
 
 # 全局配置
-API_BASE = os.getenv("API_BASE", "https://api.openai.com/v1")
-API_KEY = os.getenv("API_KEY", "")
-MODEL = os.getenv("MODEL", "gpt-3.5-turbo")
+API_BASE = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+API_KEY = os.getenv("QWEN_API_KEY", "")
+MODEL = os.getenv("QWEN_MODEL", "qwen3.8-flash")
 
 
 # 数据模型

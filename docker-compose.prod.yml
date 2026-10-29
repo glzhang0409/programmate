@@ -1,0 +1,115 @@
+services:
+  flask-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - ${HANGFUDAO_ENV_FILE:-/opt/hangfudao/shared/.env}
+    environment:
+      FLASK_ENV: production
+      FLASK_DEBUG: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      CAS_SERVICE_URL: http://codementor.buaa.edu.cn/
+    expose:
+      - "5000"
+    volumes:
+      - ${HANGFUDAO_ROOT:-/opt/hangfudao}/shared/problem_bank.json:/app/app_pregenerator/problem_bank.json
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - backend
+
+  mysql:
+    image: docker.m.daocloud.io/library/mysql:8.0
+    env_file:
+      - ${HANGFUDAO_ENV_FILE:-/opt/hangfudao/shared/.env}
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hangfudao}
+      MYSQL_USER: ${MYSQL_USER:-hangfudao_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --lower_case_table_names=1
+    volumes:
+      - ${HANGFUDAO_ROOT:-/opt/hangfudao}/shared/mysql:/var/lib/mysql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "--silent"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - backend
+
+  redis:
+    image: docker.1ms.run/redis:7-alpine
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - ${HANGFUDAO_ROOT:-/opt/hangfudao}/shared/redis:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - backend
+
+  nginx:
+    image: docker.1ms.run/nginx:1.27-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      flask-app:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - backend
+
+networks:
+  backend:
+    driver: bridge

@@ -2,19 +2,14 @@
 配置文件 - 存放API配置和系统参数
 """
 
-# LLM API 配置
-# LLM_CONFIG = {
-#     "api_key": "f93082e1-2cbf-4f81-af8f-9c98d528b6b1",
-#     "base_url": "https://xhang.buaa.edu.cn/xhang/v1",
-#     "model": "xhang",
-#     "timeout": 120,
-#     "max_retries": 3,
-# }
+import os
 
+# LLM API 配置：统一使用 Qwen 3.8
 LLM_CONFIG = {
-    "api_key": "EMPTY",
-    "base_url": "https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model-40b/1/8010/v1",
-    "model": "LoopCoder-40B-beta",
+    "api_key": os.getenv("QWEN_API_KEY", ""),
+    "base_url": os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    "model": os.getenv("QWEN_MODEL", "qwen3.8-flash"),
+    "enable_thinking": os.getenv("QWEN_ENABLE_THINKING", "false").strip().lower() in {"1", "true", "yes", "on"},
     "timeout": 120,
     "max_retries": 3,
 }

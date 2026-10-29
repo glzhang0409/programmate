@@ -101,21 +101,12 @@ def smart_bug_match(user_input: str, bug_list: List[str]) -> bool:
 TEACHING_SESSIONS: Dict[str, Dict[str, Any]] = {}
 
 def get_llm_client():
-    """Create LLM Client using environment variables"""
-    # Prefer values from TeachingAgent/.env if loaded, or system env
-    # The app.py loads .env, so os.environ should have them.
-    # We can also fallback to hardcoded defaults or raise error.
-    api_key = os.getenv("SIFLOW_API_KEY") or os.getenv("API_KEY")
-    # Use Siflow URL if available, otherwise default
-    api_base = "https://console.siflow.cn/siflow/longmen/skyinfer/fjing/qwen-lcb/v1/8020/v1" 
-    # Check if app.py defined MODEL_ENDPOINTS, maybe we can reuse?
-    # For now, let's use what LLMClient expects or defaults.
-    
-    # Actually, let's check what app.py uses.
-    # app.py uses "https://console.siflow.cn/..."
-    
-    # We will try to instantiate LLMClient with env vars.
-    return LLMClient(api_key=api_key)
+    """Create the single Qwen 3.8 client."""
+    return LLMClient(
+        api_base=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        api_key=os.getenv("QWEN_API_KEY", ""),
+        model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
+    )
 
 def get_or_create_agent_session(session_id: str, agent_type: str):
     """Get or create an agent session"""

@@ -58,16 +58,8 @@ HOMEWORK_BANK_CACHE = {
 }
 
 DEFAULT_KNOWLEDGE_TESTCASE_COUNT = 6
-DEFAULT_XIAOHANG_MODEL = 'loopcoder40b'
-SUPPORTED_XIAOHANG_MODELS = {
-    'xhang',
-    'loopcoder',
-    'loopcoder40b',
-    'loopcoder400b',
-    'normal',
-    'test_model',
-    'glm',
-}
+DEFAULT_XIAOHANG_MODEL = 'qwen38'
+SUPPORTED_XIAOHANG_MODELS = {'qwen38'}
 
 
 def get_current_xiaohang_model(default=DEFAULT_XIAOHANG_MODEL):
@@ -2654,7 +2646,7 @@ def change_model():
         return jsonify({"error": "会话未初始化"}), 400
 
     data = request.json or {}
-    new_model = data.get('model', 'xhang')
+    new_model = data.get('model', 'qwen38')
 
     if new_model not in SUPPORTED_XIAOHANG_MODELS:
         return jsonify({"error": "无效的模型"}), 400

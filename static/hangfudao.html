@@ -91,6 +91,10 @@
             opacity: 0.85;
         }
 
+        .back-home-btn.hidden {
+            display: none;
+        }
+
         .selection-header .header-logo {
             width: 66px;
             height: 66px;
@@ -379,6 +383,12 @@
             transform: none;
         }
 
+        .problem-generation-locked {
+            opacity: 0.45;
+            cursor: not-allowed !important;
+            pointer-events: none;
+        }
+
         .toolbar-btn.answer-btn {
             background: #e8f8e8;
             border-color: #27ae60;
@@ -490,28 +500,8 @@
             margin-left: 6px;
         }
 
-        .model-selector.xhang {
-            background-color: #8e44ad;
-        }
-
-        .model-selector.loopcoder {
-            background-color: #2980b9;
-        }
-
-        .model-selector.loopcoder40b {
-            background-color: #2980b9;
-        }
-
-        .model-selector.loopcoder400b {
-            background-color: #e67e22;
-        }
-
-        .model-selector.normal {
-            background-color: #27ae60;
-        }
-
-        .model-selector.glm {
-            background-color: #16a085;
+        .model-selector.qwen38 {
+            background-color: #2563EB;
         }
 
         .model-selector option {
@@ -3648,7 +3638,7 @@
 
 <body>
     <!-- 入口选择页面 -->
-    <div id="entrance-page" class="entrance-page">
+    <div id="entrance-page" class="entrance-page hidden">
         <a class="entrance-back-btn" id="entrance-back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
             返回主页
@@ -3673,9 +3663,9 @@
     </div>
 
     <!-- 知识点/作业选择页面 -->
-    <div id="selection-page" class="selection-page hidden">
+    <div id="selection-page" class="selection-page">
         <div class="selection-header">
-            <a class="back-home-btn" id="back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
+            <a class="back-home-btn hidden" id="back-home-btn" href="https://judge.buaa.edu.cn/vdir/hfdindex">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L2 8L6.5 12.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8H14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>
                 返回主页
             </a>
@@ -3789,11 +3779,9 @@
                         <option value="中等">中等</option>
                         <option value="困难">困难</option>
                     </select>
-                    <select id="model-selector" class="model-selector loopcoder40b" onchange="onModelChange(this.value)"
+                    <select id="model-selector" class="model-selector qwen38" onchange="onModelChange(this.value)"
                         style="height:34px;">
-                        <option value="loopcoder40b" selected>编程模型</option>
-                        <option value="loopcoder400b">思考模型</option>
-                        <option value="glm">glm</option>
+                        <option value="qwen38" selected>Qwen 3.8 Flash</option>
                     </select>
                 </div>
 

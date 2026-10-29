@@ -83,7 +83,7 @@ let currentCategory = 'knowledge'; // 当前选择页分类（已隐藏作业，
 let selectedTopic = null;
 let sessionId = null;
 let currentDifficulty = '简单';
-let currentModel = 'loopcoder40b';
+let currentModel = 'qwen38';
 let currentLeftType = '题目';
 let currentRightType = null;
 let monacoEditorReady = false;
@@ -113,6 +113,19 @@ const RIGHT_MODULE_STALE_ERROR = 'RIGHT_MODULE_STALE_CODE';
 // 模块生成锁定状态
 let isModuleGenerating = false;
 let currentGeneratingModule = null;
+// 题目接口的流式响应结束前，禁止操作页面上的按钮和选择器。
+// 这既用于视觉禁用，也作为各模块异步回调的竞态保护。
+let isProblemGenerating = false;
+
+document.addEventListener('click', event => {
+    if (!isProblemGenerating) return;
+    const target = event.target instanceof Element
+        ? event.target.closest('button, select, [role="button"], [onclick]')
+        : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+}, true);
 
 // 多窗口管理变量
 const MAX_PANELS = 5;
@@ -191,39 +204,23 @@ async function refreshEvaluationModeFromSession() {
     }
 }
 
-/**
- * 从 URL 中提取 cgtoken 并发送给后端验证，自动识别学生身份
- */
-function verifyCgToken() {
-    const urlParams = new URLSearchParams(window.location.search);
-    const cgtoken = urlParams.get('cgtoken');
-    if (!cgtoken) return;
-
-    fetch(`${API_PREFIX}/auth/verify_token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ cgtoken: cgtoken })
-    })
-    .then(res => res.json())
-    .then(data => {
-        if (data.student_id) {
-            currentStudentInfo = data;
-            console.log('学生认证成功:', data.student_id);
-        } else {
-            console.warn('cgtoken 验证失败:', data.error);
+async function loadCurrentUser() {
+    try {
+        const response = await fetch(`${API_PREFIX}/auth/me`, { credentials: 'include' });
+        if (response.status === 401) {
+            window.location.replace('/');
+            return;
         }
-    })
-    .catch(err => {
-        console.error('cgtoken 验证请求失败:', err);
-    });
+        if (response.ok) currentStudentInfo = await response.json();
+    } catch (error) {
+        console.error('获取统一认证用户信息失败:', error);
+    }
 }
 
 // ==================== 页面初始化 ====================
 
 document.addEventListener('DOMContentLoaded', function() {
-    // ---- 希冀平台 cgtoken 鉴权 ----
-    verifyCgToken();
+    loadCurrentUser();
 
     const backHomeBtn = document.getElementById('back-home-btn');
     const evaluationModeSelect = document.getElementById('evaluation-mode-select');
@@ -234,14 +231,7 @@ document.addEventListener('DOMContentLoaded', function() {
         updateEvaluationModeControl();
     }
     if (backHomeBtn) {
-        const urlParams = new URLSearchParams(window.location.search);
-        const cgtoken = urlParams.get('cgtoken');
-        const labtoken = urlParams.get('labtoken');
         let href = 'https://judge.buaa.edu.cn/vdir/hfdindex';
-        const params = [];
-        if (cgtoken) params.push('cgtoken=' + cgtoken);
-        if (labtoken) params.push('labtoken=' + labtoken);
-        if (params.length) href += '?' + params.join('&');
         // 将真实首页链接同步到入口页面的返回按钮
         const entranceBackBtn = document.getElementById('entrance-back-home-btn');
         if (entranceBackBtn) entranceBackBtn.href = href;
@@ -400,7 +390,7 @@ async function enterPushMode() {
         if (!resp.ok) {
             const code = data.error_code || '';
             if (code === 'NO_STUDENT') {
-                display.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ 未找到学生信息，请检查登录状态或 cgtoken</p>';
+                display.innerHTML = '<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ 未找到学生信息，请重新进行统一认证</p>';
             } else {
                 display.innerHTML = `<p style="text-align:center;color:#e74c3c;padding:40px 20px;">⚠️ ${data.error || '初始化推送会话失败，请重试'}</p>`;
             }
@@ -1751,7 +1741,43 @@ function clearEditor() {
 
 // ==================== 题目生成 ====================
 
+function setProblemGenerationLock(locked) {
+    isProblemGenerating = locked;
+
+    document.querySelectorAll('button, select').forEach(control => {
+        if (locked) {
+            if (!control.hasAttribute('data-problem-lock-previous-disabled')) {
+                control.setAttribute('data-problem-lock-previous-disabled', control.disabled ? 'true' : 'false');
+                control.setAttribute('data-problem-lock-previous-title', control.getAttribute('title') || '');
+            }
+            control.disabled = true;
+            control.classList.add('problem-generation-locked');
+            control.setAttribute('aria-disabled', 'true');
+            control.setAttribute('title', '题目正在生成，请稍候');
+            return;
+        }
+
+        const wasDisabled = control.getAttribute('data-problem-lock-previous-disabled') === 'true';
+        const previousTitle = control.getAttribute('data-problem-lock-previous-title');
+        control.disabled = wasDisabled;
+        control.classList.remove('problem-generation-locked');
+        control.removeAttribute('aria-disabled');
+        if (previousTitle) {
+            control.setAttribute('title', previousTitle);
+        } else {
+            control.removeAttribute('title');
+        }
+        control.removeAttribute('data-problem-lock-previous-disabled');
+        control.removeAttribute('data-problem-lock-previous-title');
+    });
+}
+
 async function generateProblem() {
+    if (isProblemGenerating) return;
+
+    // 先立状态锁；本轮同步清理结束后再记录并禁用所有控件，
+    // 避免把上一题的 disabled 状态错误地恢复到新题。
+    isProblemGenerating = true;
     const display = document.getElementById('left-content-display');
     display.innerHTML = '<p class="loading">正在生成题目...</p>';
     clearRightModuleGeneratedState({ clearDisplay: true, clearServer: true });
@@ -1767,6 +1793,7 @@ async function generateProblem() {
     analysisGenerated = false;
     frameworkGenerated = false;
     resetBackgroundCache();
+    setProblemGenerationLock(true);
     
     try {
         const response = await fetch(`${API_PREFIX}/xiaohang/generate_problem`, {
@@ -1800,6 +1827,9 @@ async function generateProblem() {
     } catch (error) {
         console.error('Error:', error);
         display.innerHTML = '<p style="color: #e74c3c;">生成题目失败，请重试</p>';
+    } finally {
+        // 响应流结束时，后端已经把当前题目写入 Redis；此时再允许点击模块。
+        setProblemGenerationLock(false);
     }
 }
 
@@ -1847,6 +1877,9 @@ function lockModuleButtons(currentType) {
 function unlockModuleButtons() {
     isModuleGenerating = false;
     currentGeneratingModule = null;
+
+    // 旧模块请求可能在新题生成期间结束，不能让它提前解除题目级锁定。
+    if (isProblemGenerating) return;
     
     // 启用所有模块按钮
     document.querySelectorAll('.left-toolbar-buttons .toolbar-btn').forEach(btn => {
@@ -1858,6 +1891,9 @@ function unlockModuleButtons() {
 }
 
 function showContent(type) {
+    // 原生 disabled 已阻止正常点击；这里防止快速连点和脚本调用绕过。
+    if (isProblemGenerating) return;
+
     // 检查是否有模块正在生成（仅对智能审题的流式生成做锁定）
     if (isModuleGenerating && type === '思路' && currentGeneratingModule === '思路') {
         alert('智能审题正在生成中，请稍候');
@@ -3219,6 +3255,8 @@ function lockRightModuleButtons(currentType) {
 function unlockRightModuleButtons() {
     isRightModuleGenerating = false;
     currentRightGeneratingType = null;
+
+    if (isProblemGenerating) return;
     
     document.querySelectorAll('.right-toolbar-left .toolbar-btn').forEach(btn => {
         const btnType = btn.dataset.type;
@@ -3263,6 +3301,8 @@ function unlockRightModuleButtons() {
 
 // 更新右侧按钮状态（代码提交正确/错误后调用）
 function updateRightButtonsAfterSubmit() {
+    if (isProblemGenerating) return;
+
     const diagBtn = document.querySelector('.right-toolbar-left .toolbar-btn[data-type="level1"]');
     const counterBtn = document.querySelector('.right-toolbar-left .toolbar-btn[data-type="反例"]');
     const optimizeBtn = document.getElementById('optimize-btn');

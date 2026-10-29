@@ -1,1 +1,1 @@
-﻿{"model":"LoopCoder-400B-beta","messages":[{"role":"user","content":"hello"}],"stream":false}
+{"model":"qwen3.8-max","messages":[{"role":"user","content":"hello"}],"stream":false}

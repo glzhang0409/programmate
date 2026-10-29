@@ -6,23 +6,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: flask-ai-assistant
     ports:
-      - "5001:5000"
+      - "5003:5000"
     environment:
       - FLASK_ENV=production
       - FLASK_DEBUG=false
+      - SECRET_KEY=${SECRET_KEY:-local-development-only-change-me}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_DB=0
-      - XIAOHANG_API_URL=${XIAOHANG_API_URL}
-      - XIAOHANG_API_KEY=${XIAOHANG_API_KEY}
-      - OLLAMA_API_URL=${OLLAMA_API_URL}
-      - OLLAMA_BEARER_TOKEN=${OLLAMA_BEARER_TOKEN}
-      - ZAI_API_KEY=${ZAI_API_KEY}
-      - ZAI_API_BASE=${ZAI_API_BASE:-https://api.z.ai/api/paas/v4/}
-      - ZAI_CHAT_COMPLETIONS_URL=${ZAI_CHAT_COMPLETIONS_URL:-https://api.z.ai/api/paas/v4/chat/completions}
-      - ZAI_GLM_MODEL=${ZAI_GLM_MODEL:-glm-4.5-flash}
+      - QWEN_API_KEY=${QWEN_API_KEY}
+      - QWEN_BASE_URL=${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      - QWEN_MODEL=${QWEN_MODEL:-qwen3.8-flash}
+      - QWEN_ENABLE_THINKING=${QWEN_ENABLE_THINKING:-false}
       - JDOODLE_CLIENT_ID=${JDOODLE_CLIENT_ID}
       - JDOODLE_CLIENT_SECRET=${JDOODLE_CLIENT_SECRET}
       - MYSQL_HOST=mysql
@@ -33,7 +29,9 @@ services:
     volumes:
       - ./static:/app/static:ro
       - ./app.py:/app/app.py:ro
+      - ./cas_auth.py:/app/cas_auth.py:ro
       - ./config.py:/app/config.py:ro
+      - ./llm_settings.py:/app/llm_settings.py:ro
       - ./config_programming_assistant.py:/app/config_programming_assistant.py:ro
       - ./app_xiaohang.py:/app/app_xiaohang.py:ro
       - ./app_xiaohang_enhanced.py:/app/app_xiaohang_enhanced.py:ro
@@ -45,7 +43,10 @@ services:
       - ./TeachingAgent:/app/TeachingAgent:ro
       - ./generator_kit:/app/generator_kit:ro
       - ./xiaohang_integration:/app/xiaohang_integration:ro
-      - ./app_pregenerator:/app/app_pregenerator:ro
+      # 后台设置与批处理任务记录需要写回宿主机。
+      - ./admin:/app/admin
+      # 生成后的知识点题库与作业预加载内容需要写回宿主机。
+      - ./app_pregenerator:/app/app_pregenerator
       - ./分析结果:/app/分析结果:ro
     depends_on:
       - redis
@@ -65,9 +66,8 @@ services:
   # MySQL 数据库服务
   mysql:
     image: mysql:8.0
-    container_name: mysql-ai-assistant
     ports:
-      - "3307:3306"
+      - "3308:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-hangfudao123}
       MYSQL_DATABASE: hangfudao
@@ -89,7 +89,6 @@ services:
   # Redis 数据库服务
   redis:
     image: redis:7-alpine
-    container_name: redis-ai-assistant
     volumes:
       - ./docker-data/redis:/data  # 数据存储在项目目录的 docker-data/redis 文件夹（D盘）
       - ./redis.conf:/usr/local/etc/redis/redis.conf:ro

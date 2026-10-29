@@ -46,7 +46,8 @@ class LLMClient:
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                        stream=True,
+                    stream=True,
+                    extra_body={"enable_thinking": self.config.get("enable_thinking", False)},
                 )
                 parts: List[str] = []
                 for chunk in response:

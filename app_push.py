@@ -12,7 +12,7 @@
       ...
 
 数据流：
-  1. cgtoken → session['student_id_number'] = 学号
+  1. CAS 统一认证 → session['student_id_number'] = 学号
   2. 递归遍历 代码诊断/ 下所有作业文件夹及 .jsonl 文件
   3. 按学号汇总所有作业的 completed 诊断记录
   4. build_student_profile() 生成跨作业学生问题画像：
@@ -753,7 +753,7 @@ def init_push_session():
     7. 返回精简的题目列表（不含 standard_answer/modules，这些留在 Redis）
 
     错误码：
-    - NO_STUDENT：未登录或 cgtoken 未验证
+    - NO_STUDENT：统一认证未完成或会话已失效
     - NO_DIAGNOSIS：无 completed 诊断记录（回退到默认题库）
     - NO_TOPICS：有诊断但无明确知识点（回退到默认题库）
     """
@@ -766,7 +766,7 @@ def init_push_session():
     student_id = session.get("student_id_number")
     if not student_id:
         return jsonify({
-            "error": "未找到学生信息，请检查登录状态或 cgtoken",
+            "error": "未找到学生信息，请重新进行统一认证",
             "error_code": "NO_STUDENT"
         }), 401
 
@@ -829,7 +829,7 @@ def init_push_session():
     session['xiaohang_topics'] = [p["knowledge_point"] for p in problems[:1]]
     session['xiaohang_difficulty'] = problems[0].get("difficulty", "简单") if problems else "简单"
     session['xiaohang_correct_count'] = 0
-    session['xiaohang_model'] = session.get('xiaohang_model', 'loopcoder40b')
+    session['xiaohang_model'] = 'qwen38'
     session['xiaohang_language'] = 'C'
     session['push_mode'] = True
 

@@ -19,6 +19,7 @@ if BASE_DIR not in sys.path:
 from retriever import LeetCodeRetriever
 from app_pregenerator.batch_generator import build_client as build_batch_client, generate_full_problem_pipeline
 from generator_kit import generate_cases
+from llm_settings import get_qwen_extra_body, get_qwen_settings
 from app_pregenerator.homework_pregenerator import (
     DEFAULT_API_KEY,
     DEFAULT_BASE_URL,
@@ -94,12 +95,13 @@ DEFAULT_JOB_RETRIES = 3
 
 
 def default_admin_settings() -> Dict[str, Any]:
+    base_url, api_key, model = get_qwen_settings()
     return {
         "admin_password": os.getenv("ADMIN_PASSWORD", "zgl666"),
         "llm": {
-            "base_url": os.getenv("AKR_BASE_URL", DEFAULT_BASE_URL),
-            "api_key": os.getenv("AKR_API_KEY", DEFAULT_API_KEY),
-            "model": os.getenv("ADMIN_MODEL", DEFAULT_MODEL),
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
         }
     }
 
@@ -259,19 +261,9 @@ def mask_api_key(api_key: str) -> str:
 
 
 def build_client_and_model() -> tuple[OpenAI, str]:
-    settings = load_admin_settings()
-    llm = settings["llm"]
-    base_url = (llm.get("base_url") or "").strip()
-    api_key = (llm.get("api_key") or "").strip()
-    model = (llm.get("model") or "").strip()
-    if not base_url.startswith(("http://", "https://")):
-        raise ValueError("Base URL 必须以 http:// 或 https:// 开头")
-    if not api_key:
-        raise ValueError("API Key 不能为空")
-    if not model:
-        raise ValueError("Model 不能为空")
+    base_url, api_key, model = get_qwen_settings()
     client = OpenAI(api_key=api_key, base_url=base_url)
-    return client, llm["model"]
+    return client, model
 
 
 def call_llm(messages: List[Dict[str, str]], temperature: float = 0.6, timeout: int = 120) -> str:
@@ -282,6 +274,7 @@ def call_llm(messages: List[Dict[str, str]], temperature: float = 0.6, timeout: 
         temperature=temperature,
         timeout=timeout,
         stream=True,
+        extra_body=get_qwen_extra_body(),
     )
     parts = []
     for chunk in response:
@@ -307,6 +300,7 @@ def test_llm_connection() -> Dict[str, Any]:
         temperature=0,
         timeout=60,
         stream=True,
+        extra_body=get_qwen_extra_body(),
     )
     parts = []
     finish_reason = None
@@ -338,12 +332,11 @@ def test_llm_connection() -> Dict[str, Any]:
 
 
 def get_generator_llm_config() -> Dict[str, Any]:
-    settings = load_admin_settings()
-    llm = settings["llm"]
+    base_url, api_key, model = get_qwen_settings()
     return {
-        "api_key": (llm.get("api_key") or "").strip(),
-        "base_url": (llm.get("base_url") or "").strip(),
-        "model": (llm.get("model") or "").strip(),
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
         "timeout": 120,
         "max_retries": DEFAULT_JOB_RETRIES,
     }
@@ -480,8 +473,7 @@ def build_knowledge_prompt(topic: str, difficulty: str, seed: Optional[Dict[str,
 
 def generate_knowledge_pipeline(topic: str, difficulty: str, logger=None) -> Dict[str, Any]:
     retriever = LeetCodeRetriever(LEETCODE_DB_PATH)
-    settings = load_admin_settings()
-    llm = settings["llm"]
+    llm = get_generator_llm_config()
     client = build_batch_client(api_key=llm["api_key"], base_url=llm["base_url"])
     result = generate_full_problem_pipeline(
         retriever=retriever,
@@ -745,13 +737,14 @@ def admin_logout():
 @admin_required
 def get_admin_settings():
     settings = load_admin_settings()
+    base_url, api_key, model = get_qwen_settings()
     return jsonify({
         "admin_password": settings.get("admin_password", ""),
         "llm": {
-            "base_url": settings["llm"].get("base_url", ""),
-            "api_key": settings["llm"].get("api_key", ""),
-            "api_key_masked": mask_api_key(settings["llm"].get("api_key", "")),
-            "model": settings["llm"].get("model", ""),
+            "base_url": base_url,
+            "api_key": "",
+            "api_key_masked": mask_api_key(api_key),
+            "model": model,
         }
     })
 
@@ -760,15 +753,11 @@ def get_admin_settings():
 @admin_required
 def update_admin_settings():
     data = request.json or {}
-    llm = data.get("llm", {})
     settings = load_admin_settings()
     if data.get("admin_password"):
         settings["admin_password"] = data["admin_password"]
-    settings["llm"].update({
-        "base_url": llm.get("base_url", settings["llm"]["base_url"]),
-        "api_key": llm.get("api_key", settings["llm"]["api_key"]),
-        "model": llm.get("model", settings["llm"]["model"]),
-    })
+    base_url, api_key, model = get_qwen_settings()
+    settings["llm"] = {"base_url": base_url, "api_key": api_key, "model": model}
     save_admin_settings(settings)
     return jsonify({"ok": True})
 
@@ -799,7 +788,13 @@ def test_admin_settings():
 @admin_bp.route("/api/admin/summary", methods=["GET"])
 @admin_required
 def admin_summary():
-    homework_data = load_homework_data()
+    # 作业目录和知识点题库彼此独立：作业数据解析异常时，仍应允许管理员
+    # 选择知识点并管理知识点题库。
+    try:
+        homework_data = load_homework_data()
+    except Exception:
+        current_app.logger.exception("Failed to load homework catalog")
+        homework_data = {}
     knowledge_bank = load_knowledge_bank()
     homework_bank = load_homework_bank()
     return jsonify({

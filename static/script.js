@@ -110,8 +110,8 @@ let sessionId = Math.random().toString(36).substring(2, 15);
 const userId = 'web_user_' + Math.random().toString(36).substring(2, 7);
 let isProcessing = false;
 let selectedLanguage = 'C'; // 默认选择C语言
-let selectedModel = 'coder480b'; // 默认选择 coder480b
-let selectedGeneratorModel = 'coder480b'; // 智能出题默认选择 coder480b
+let selectedModel = 'qwen38';
+let selectedGeneratorModel = 'qwen38';
 
 // 页面加载时重置对话历史
 function resetConversationOnPageLoad() {
@@ -176,35 +176,15 @@ function selectLanguage(language) {
 
 // 模型选择功能
 function selectModel(model) {
-    selectedModel = model;
-    
-    // 更新按钮状态
-    document.getElementById('btn-model-480b').classList.remove('active');
-    document.getElementById('btn-model-loopcoder').classList.remove('active');
-    
-    if (model === 'coder480b') {
-        document.getElementById('btn-model-480b').classList.add('active');
-    } else if (model === 'loopcoder') {
-        document.getElementById('btn-model-loopcoder').classList.add('active');
-    }
-    
+    selectedModel = 'qwen38';
+    document.getElementById('btn-model-qwen')?.classList.add('active');
     console.log('选择的模型:', selectedModel);
 }
 
 // 智能出题模型选择功能
 function selectGeneratorModel(model) {
-    selectedGeneratorModel = model;
-    
-    // 更新按钮状态
-    document.getElementById('btn-gen-model-480b').classList.remove('active');
-    document.getElementById('btn-gen-model-loopcoder').classList.remove('active');
-    
-    if (model === 'coder480b') {
-        document.getElementById('btn-gen-model-480b').classList.add('active');
-    } else if (model === 'loopcoder') {
-        document.getElementById('btn-gen-model-loopcoder').classList.add('active');
-    }
-    
+    selectedGeneratorModel = 'qwen38';
+    document.getElementById('btn-gen-model-qwen')?.classList.add('active');
     console.log('智能出题选择的模型:', selectedGeneratorModel);
 }
 
@@ -991,10 +971,8 @@ document.addEventListener('DOMContentLoaded', function () {
     
     // 初始化语言选择，默认选择C语言
     selectLanguage('C');
-    // 初始化模型选择，默认选择coder480b
-    selectModel('coder480b');
-    // 初始化智能出题模型选择，默认选择coder480b
-    selectGeneratorModel('coder480b');
+    selectModel('qwen38');
+    selectGeneratorModel('qwen38');
     
     const userInput = document.getElementById('tutor-user-input');
     if (userInput) {

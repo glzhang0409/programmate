@@ -7,6 +7,7 @@ import time
 import threading
 from openai import OpenAI
 from dotenv import load_dotenv
+from llm_settings import build_qwen_client, get_qwen_extra_body
 
 # 加载环境变量
 load_dotenv()
@@ -34,11 +35,41 @@ def is_glm_rate_limit_error(error: Exception) -> bool:
     message = str(error).lower()
     return "429" in message or "rate limit" in message or "'1302'" in message or '"1302"' in message
 
+
+def stream_qwen_prompt(prompt: str):
+    """Stream one prompt through the single configured Qwen 3.8 endpoint."""
+    try:
+        client, model = build_qwen_client(timeout=120)
+        response = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=float(os.getenv("QWEN_TEMPERATURE", "0.3")),
+            max_tokens=int(os.getenv("QWEN_MAX_TOKENS", "8192")),
+            stream=True,
+            timeout=120,
+            extra_body=get_qwen_extra_body(),
+        )
+        has_content = False
+        for chunk in response:
+            if not getattr(chunk, "choices", None):
+                continue
+            delta = getattr(chunk.choices[0], "delta", None)
+            if not delta:
+                continue
+            piece = getattr(delta, "content", None)
+            if piece:
+                has_content = True
+                yield piece
+        if not has_content:
+            yield "\n\n⚠️ Qwen 3.8 返回为空，请重试。"
+    except Exception as error:
+        yield f"⚠️ 调用 Qwen 3.8 时出错：{error}"
+
 # 小航API配置 - 从环境变量读取
-API_URL = os.getenv('XIAOHANG_API_URL', 'https://api.xhang.buaa.edu.cn:28119/apps/llm/chat/agent')
-API_KEY = os.getenv('XIAOHANG_API_KEY')
+API_URL = f"{os.getenv('QWEN_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1').rstrip('/')}/chat/completions"
+API_KEY = os.getenv('QWEN_API_KEY')
 API_HEADERS = {
-    'x-api-key': API_KEY,
+    'Authorization': f'Bearer {API_KEY}',
     'Content-Type': 'application/json'
 }
 API_PARAMS = {
@@ -50,82 +81,14 @@ API_PARAMS = {
 }
 
 def chat_with_xiaohang(text: str):
-    """与小航对话
-    Args:
-        text: 用户输入的文本
-    Yields:
-        str: 小航的回答片段
-    """
-    try:
-        # 从环境变量读取API配置
-        api_url = os.getenv('XIAOHANG_API_URL', 'https://api.xhang.buaa.edu.cn:28119/apps/llm/chat/agent')
-        api_key = os.getenv('XIAOHANG_API_KEY')
-        
-        if not api_key:
-            raise Exception("XIAOHANG_API_KEY not found in environment variables")
-        
-        headers = {
-            'x-api-key': api_key,
-            'Content-Type': 'application/json'
-        }
-        
-        # 准备请求数据
-        payload = {
-            "stream": True,
-            "metadata": {
-                "name": "小航",
-                "developer": "北京航空航天大学"
-            },
-            "messages": [{
-                'role': 'user',
-                'content': text
-            }]
-        }
-        
-        # 发送请求并处理流式响应
-        # 使用更长的超时时间：(连接超时, 读取超时)
-        response = requests.post(
-            api_url,
-            headers=headers,
-            json=payload,
-            stream=True,
-            timeout=(10, 60)  # 连接超时10秒，读取超时60秒
-        )
-        
-        # 检查HTTP状态码
-        if response.status_code == 401:
-            raise Exception("API Key无效或已过期，请检查XIAOHANG_API_KEY配置")
-        elif response.status_code != 200:
-            raise Exception(f"API调用失败: HTTP {response.status_code} - {response.text}")
-        
-        # 处理流式响应
-        for line in response.iter_lines():
-            if line:
-                try:
-                    line_text = line.decode('utf-8')
-                    if line_text.startswith('data: '):
-                        data = json.loads(line_text[6:])
-                        if 'choices' in data and len(data['choices']) > 0:
-                            if data['choices'][0].get('finish_reason') is None:
-                                if 'message' in data['choices'][0]:
-                                    content = data['choices'][0]['message'].get('content', '')
-                                    if content:
-                                        yield content
-                except json.JSONDecodeError:
-                    continue
-    
-    except requests.exceptions.Timeout:
-        yield "⚠️ API调用超时，请稍后重试。如果问题持续，请检查网络连接。"
-    except requests.exceptions.ConnectionError as e:
-        yield f"⚠️ 无法连接到小航API服务器。\n\n可能的原因：\n1. 网络连接问题\n2. API服务器暂时不可用\n3. 防火墙或代理设置\n\n详细错误：{str(e)}\n\n请稍后重试或联系管理员。"
-    except Exception as e:
-        yield f"⚠️ API调用错误：{str(e)}\n\n请检查：\n1. XIAOHANG_API_KEY是否正确\n2. API服务是否正常\n3. 网络连接是否正常"
+    """Compatibility entrypoint; all calls now use Qwen 3.8."""
+    yield from stream_qwen_prompt(text)
 
 class OllamaLLM(LLM):
     def _call(self, prompt: str, stop: Optional[List[str]] = None, **kwargs: Any) -> str:
         # 从环境变量读取配置
-        bearer_token = os.getenv('OLLAMA_BEARER_TOKEN', 'f93082e1-2cbf-4f81-af8f-9c98d528b6b1')
-        ollama_url = os.getenv('OLLAMA_API_URL', 'https://xhang.buaa.edu.cn/xhang/v1/chat/completions')
+        bearer_token = os.getenv('QWEN_API_KEY', '')
+        ollama_url = f"{os.getenv('QWEN_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1').rstrip('/')}/chat/completions"
         
         headers = {
             'Authorization': f'Bearer {bearer_token}',
@@ -133,7 +96,7 @@ class OllamaLLM(LLM):
         }
 
         payload = json.dumps({
-            "model": "xhang",
+            "model": os.getenv("QWEN_MODEL", "qwen3.8-flash"),
             "stream": True,  # 启用流式传输
             "messages": [
                 {
@@ -200,9 +163,9 @@ class XiaohangLLM(LLM):
         """调用小航API - 生成器版本用于流式输出"""
         try:
             # 确保API配置正确
-            api_key = os.getenv('XIAOHANG_API_KEY')
+            api_key = os.getenv('QWEN_API_KEY')
             if not api_key:
-                yield "⚠️ 错误：未配置XIAOHANG_API_KEY环境变量\n\n请在.env文件中设置XIAOHANG_API_KEY"
+                yield "⚠️ 错误：未配置 QWEN_API_KEY 环境变量"
                 return
             
             # 直接返回生成器，用于流式输出
@@ -231,16 +194,17 @@ class LoopCoderLLM(LLM):
         """调用 LoopCoder API - 生成器版本用于流式输出"""
         try:
             client = OpenAI(
-                api_key="EMPTY",
-                base_url="https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model-40b/1/8010/v1"
+                api_key=os.getenv("QWEN_API_KEY", ""),
+                base_url=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
             )
             response = client.chat.completions.create(
-                model="LoopCoder-40B-beta",
+                model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.6,
                 top_p=0.95,
                 stream=True,
-                timeout=120
+                timeout=120,
+                extra_body=get_qwen_extra_body(),
             )
             has_content = False
             for chunk in response:
@@ -262,16 +226,17 @@ class LoopCoderLLM2(LLM):
         """调用 LoopCoder API - 生成器版本用于流式输出"""
         try:
             client = OpenAI(
-                api_key="EMPTY",
-                base_url="https://siflow-auriga.siflow.cn/siflow/auriga/24053828ef/data-structure-model/1/8010/v1"
+                api_key=os.getenv("QWEN_API_KEY", ""),
+                base_url=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
             )
             response = client.chat.completions.create(
-                model="LoopCoder-400B-beta",
+                model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.6,
                 top_p=0.95,
                 stream=True,
-                timeout=120
+                timeout=120,
+                extra_body=get_qwen_extra_body(),
             )
             has_content = False
             for chunk in response:
@@ -293,16 +258,17 @@ class NormalLLM(LLM):
         """调用 普通模型 API - 生成器版本用于流式输出"""
         try:
             client = OpenAI(
-                api_key="EMPTY",
-                base_url="https://siflow-auriga.siflow.cn/siflow/auriga/skyinfer/lzchai/iquest-no-loop/v1/8000/v1"
+                api_key=os.getenv("QWEN_API_KEY", ""),
+                base_url=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
             )
             response = client.chat.completions.create(
-                model="IQuest-Coder-V1-40B-Instruct",
+                model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.6,
                 top_p=0.95,
                 stream=True,
-                timeout=120
+                timeout=120,
+                extra_body=get_qwen_extra_body(),
             )
             has_content = False
             for chunk in response:
@@ -324,16 +290,17 @@ class OpenAIServerModel(LLM):
         """调用测试模型 API - 生成器版本用于流式输出"""
         try:
             client = OpenAI(
-                api_key="sk-I8oiGaYzHqcIXhjKz7D0fQ",
-                base_url=os.environ.get("PAPER_WRITING_API_BASE", "http://10.70.247.113:4000/v1")
+                api_key=os.getenv("QWEN_API_KEY", ""),
+                base_url=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
             )
             response = client.chat.completions.create(
-                model="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+                model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.7,
                 max_tokens=8192,
                 stream=True,
-                timeout=120
+                timeout=120,
+                extra_body=get_qwen_extra_body(),
             )
             
             has_content = False
@@ -356,14 +323,14 @@ class OpenAIServerModel(LLM):
 class GLMFlashLLM(LLM):
     def _call(self, prompt: str, stop: Optional[List[str]] = None, **kwargs: Any) -> str:
         """Call Z.ai GLM-4.5-Flash through an OpenAI-compatible API."""
-        api_key = os.getenv("ZAI_API_KEY")
+        api_key = os.getenv("QWEN_API_KEY")
         if not api_key:
-            yield "⚠️ 错误：未配置ZAI_API_KEY环境变量\n\n请在.env文件中设置ZAI_API_KEY"
+            yield "⚠️ 错误：未配置 QWEN_API_KEY 环境变量"
             return
 
         client = OpenAI(
             api_key=api_key,
-            base_url=os.getenv("ZAI_API_BASE", "https://api.z.ai/api/paas/v4/")
+            base_url=os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
         )
         max_retries = int(os.getenv("ZAI_GLM_RATE_LIMIT_RETRIES", "3"))
         retry_base_seconds = float(os.getenv("ZAI_GLM_RATE_LIMIT_RETRY_BASE_SECONDS", "4.0"))
@@ -372,12 +339,13 @@ class GLMFlashLLM(LLM):
             try:
                 wait_for_glm_request_slot()
                 response = client.chat.completions.create(
-                    model=os.getenv("ZAI_GLM_MODEL", "glm-4.5-flash"),
+                    model=os.getenv("QWEN_MODEL", "qwen3.8-flash"),
                     messages=[{"role": "user", "content": prompt}],
                     temperature=float(os.getenv("ZAI_GLM_TEMPERATURE", "0.3")),
                     max_tokens=int(os.getenv("ZAI_GLM_MAX_TOKENS", "8192")),
                     stream=True,
-                    timeout=120
+                    timeout=120,
+                    extra_body=get_qwen_extra_body(),
                 )
 
                 has_content = False
@@ -409,19 +377,30 @@ class GLMFlashLLM(LLM):
         return "glm"
 
 
-def get_llm(model_name: str = "xhang") -> LLM:
-    """根据模型名称返回对应的LLM实例"""
-    if model_name == "loopcoder400b":
-        return LoopCoderLLM2()
-    elif model_name in ("loopcoder", "loopcoder40b"):
-        return LoopCoderLLM()
-    elif model_name == "normal":
-        return NormalLLM()
-    elif model_name == "test_model":
-        return OpenAIServerModel()
-    elif model_name == "glm":
-        return GLMFlashLLM()
-    return XiaohangLLM()
+class Qwen38LLM(LLM):
+    """The only enabled runtime model."""
+
+    def _call(self, prompt: str, stop: Optional[List[str]] = None, **kwargs: Any) -> str:
+        yield from stream_qwen_prompt(prompt)
+
+    @property
+    def _llm_type(self) -> str:
+        return "qwen38"
+
+
+# Keep legacy import names compatible while forcing every caller onto Qwen 3.8.
+OllamaLLM = Qwen38LLM
+XiaohangLLM = Qwen38LLM
+LoopCoderLLM = Qwen38LLM
+LoopCoderLLM2 = Qwen38LLM
+NormalLLM = Qwen38LLM
+OpenAIServerModel = Qwen38LLM
+GLMFlashLLM = Qwen38LLM
+
+
+def get_llm(model_name: str = "qwen38") -> LLM:
+    """Return the single enabled Qwen 3.8 model for every legacy model name."""
+    return Qwen38LLM()
 
 
 # 动态生成系统提示词的函数

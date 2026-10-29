@@ -39,14 +39,14 @@ class LLMClient:
             temperature: 温度参数（0-1，越高越随机）
             max_tokens: 最大生成token数
         """
-        self.api_base = api_base or os.getenv("API_BASE", "https://api.openai.com/v1")
-        self.api_key = api_key or os.getenv("API_KEY", "")
-        self.model = model or os.getenv("MODEL", "gpt-3.5-turbo")
+        self.api_base = api_base or os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.api_key = api_key or os.getenv("QWEN_API_KEY", "")
+        self.model = model or os.getenv("QWEN_MODEL", "qwen3.8-flash")
         self.temperature = temperature
         self.max_tokens = max_tokens
 
         if not self.api_key:
-            raise ValueError("API_KEY未设置，请在.env文件中配置或通过参数传入")
+            raise ValueError("QWEN_API_KEY未设置，请在.env文件中配置")
 
         # 创建OpenAI客户端
         self.client = OpenAI(
@@ -76,6 +76,10 @@ class LLMClient:
             "messages": messages,
             "temperature": kwargs.get("temperature", self.temperature),
             "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "extra_body": {
+                "enable_thinking": os.getenv("QWEN_ENABLE_THINKING", "false").strip().lower()
+                in {"1", "true", "yes", "on"}
+            },
         }
 
         # 如果提供了工具，添加到请求中
@@ -135,6 +139,10 @@ class LLMClient:
             "temperature": kwargs.get("temperature", self.temperature),
             "max_tokens": kwargs.get("max_tokens", self.max_tokens),
             "stream": True,
+            "extra_body": {
+                "enable_thinking": os.getenv("QWEN_ENABLE_THINKING", "false").strip().lower()
+                in {"1", "true", "yes", "on"}
+            },
         }
 
         # 如果提供了工具，添加到请求中

@@ -16,6 +16,7 @@
 2. 配置环境变量
    - 编辑当前目录下的 `.env`
    - 至少配置模型相关参数与数据库连接信息
+   - 推荐快速配置：`QWEN_MODEL=qwen3.8-flash`、`QWEN_ENABLE_THINKING=false`
 
 3. 启动应用
    ```powershell
@@ -100,6 +101,8 @@ zgl666
 ### 知识点题批量生成
 
 推荐直接通过 `/admin` 操作；后台已经接到 `app_pregenerator/batch_generator.py` 的流水线。
+
+本地生成后发布到线上，请按[知识点题库本地生成与上线](docs/知识点题库本地生成与上线.md)操作。
 
 ## 环境变量
 

@@ -9,6 +9,8 @@ from openai import OpenAI
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(project_root)
 
+from llm_settings import get_qwen_extra_body
+
 # Import the retriever from our own project
 try:
     from retriever import LeetCodeRetriever
@@ -30,9 +32,9 @@ except ImportError:
         print("Failed to import config from current AI-for-Education project. Verify paths.")
         sys.exit(1)
 
-DEFAULT_API_KEY = "sk-AKR-api-ah23fua9f8w392noifa"
-DEFAULT_BASE_URL = "https://api-akr.top/v1/"
-DEFAULT_MODEL = "gpt-5.4"
+DEFAULT_API_KEY = os.getenv("QWEN_API_KEY", "")
+DEFAULT_BASE_URL = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+DEFAULT_MODEL = os.getenv("QWEN_MODEL", "qwen3.8-flash")
 
 client = OpenAI(
     api_key=DEFAULT_API_KEY,
@@ -83,14 +85,14 @@ DIFF_MAP = {
 
 def build_client(api_key=None, base_url=None):
     return OpenAI(
-        api_key=api_key or DEFAULT_API_KEY,
-        base_url=base_url or DEFAULT_BASE_URL
+        api_key=DEFAULT_API_KEY,
+        base_url=DEFAULT_BASE_URL
     )
 
 
 def call_llm(messages, max_retries=3, client_instance=None, model_name=None, logger=None):
     client_to_use = client_instance or client
-    model_to_use = model_name or MODEL
+    model_to_use = MODEL
     for i in range(max_retries):
         try:
             response = client_to_use.chat.completions.create(
@@ -98,7 +100,8 @@ def call_llm(messages, max_retries=3, client_instance=None, model_name=None, log
                 messages=messages,
                 temperature=0.6,
                 timeout=60,
-                stream=True
+                stream=True,
+                extra_body=get_qwen_extra_body(),
             )
             parts = []
             for chunk in response:
